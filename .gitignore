@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 個人行情、原始回應、快取與本機設定
+.env.*
+!.env.example
+data/
+*.sqlite*
+*.db
+*.log
