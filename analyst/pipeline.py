@@ -5,7 +5,8 @@ from collections import Counter
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from . import us
+from . import adjustments, us
+from .history import monthly
 from .model import (
     ADJUST,
     ASSETS,
@@ -42,7 +43,9 @@ def target_status(rows, target, state):
 
 
 class Pipeline:
-    def __init__(self, client, store, now, refresh=False):
+    def __init__(self, client, store, now, refresh=False, recheck=None):
+        self.recheck = recheck
+        self.revision_start = len(store.revisions)
         self.c, self.db, self.now, self.refresh = client, store, now, refresh
         self.report = {
             "執行時間": now.isoformat(),
@@ -108,6 +111,16 @@ class Pipeline:
             cached = self.db.load("K", a.code, source, days[0], days[-1])
             cached = {d: r for d, r in cached.items() if d in days}
             start, end = window(days, cached, self.refresh)
+            if a.tw:
+                # 舊月重新核對時同步檢查主來源修訂，不把舊主來源與新官網資料誤判為永久衝突。
+                reloaded = {
+                    m["月份"]
+                    for m in summary.get("月表核對", [])
+                    if m["方式"] == "查詢" and m["月份"] != days[-1][:7]
+                }
+                start = min(
+                    [start] + [d for d in days if d[:7] in reloaded or d[:7] == self.recheck]
+                )
             audit_start = len(self.c.audit)
             errors = []
             if source == "Twelve Data" and not self.c.td:
@@ -347,6 +360,8 @@ class Pipeline:
             end = min(requested or today, today)
             sched = self.sessions(tw, end)
             closed = sorted(d for d, (_, close) in sched.items() if close <= self.now)
+            if tw and self.recheck and self.recheck not in {d[:7] for d in closed[-250:]}:
+                raise Problem("重核月份不在最近 250 個台股交易日內")
             target = requested.isoformat() if requested else closed[-1]
             state = phase(target, sched, self.now, tw)
             t86 = (
@@ -373,11 +388,7 @@ class Pipeline:
                         筆數=0, 預期筆數=0, 指定日結果={"狀態": "尚未上市", "收盤價": None}
                     )
                     continue
-                official = (
-                    self.attempt(a.code + " 證交所", partial(self.c.twse, a.code, target), {})
-                    if tw and target in days
-                    else {}
-                )
+                official = monthly(self, a, days, summary) if tw and target in days else {}
                 rows = self.series(a, days, official, summary)
                 summary["指定日結果"] = target_status(rows, target, state)
                 if tw and target in days and target not in official:
@@ -394,5 +405,10 @@ class Pipeline:
                 )
             if tw:
                 self.fx(target)
+        if not us_only:
+            self.report["行情基礎版本"] = "0.2.0-1"
+            adjustments.collect(self)
+            self.report["公司行動"] = self.output["公司行動"]
+        self.report["行情修訂"] = self.db.revisions[self.revision_start :]
         self.report["查詢紀錄"] = self.c.audit
         return self.report

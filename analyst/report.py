@@ -1,5 +1,6 @@
 """品質報告與批次狀態。一般模式的成功只表示批次可繼續，並非每個用途都獲准。"""
 
+from . import readiness
 from .quality import PRICE, VOLUME, classify
 
 
@@ -9,7 +10,9 @@ def needs_review(s):
         return True
     if s["交易所"] != "TWSE":
         return any(q["全期"][group]["等級"] >= "C" for group in (PRICE, VOLUME))
-    # 台股歷史只核對指定月，法人只核對指定日，不因設計上單一來源的部分中止批次。
+    if any(m["缺漏或異常"] for m in s.get("月表核對", [])):
+        return True
+    # 舊報告僅核對指定月。法人只核對指定日。
     return any(item["等級"] >= "C" for item in q["指定日"].values())
 
 
@@ -19,6 +22,8 @@ def quality_report(report, output):
     incomplete = any("快取" in w or "本次未" in w for w in report["警示"])
     partial = incomplete
     for s in report["標的"]:
+        if "行情基礎版本" in report:
+            readiness.attach(s)
         failed = s["指定日結果"]["收盤價"] is None or any(
             s.get(k)
             for k in (
@@ -35,6 +40,7 @@ def quality_report(report, output):
         restricted = (
             failed
             or needs_review(s)
+            or s.get("調整行情", {}).get("狀態") == "暫停"
             or any(e["代號"] == s["代號"] and e["等級"] >= "C" for e in events)
         )
         partial |= restricted
@@ -72,7 +78,10 @@ def quality_report(report, output):
             else "可繼續"
         )
     )
-    return render_quality(report, assets), partial
+    lines = render_quality(report, assets)
+    if "行情基礎版本" in report:
+        lines += readiness.render(report)
+    return lines, partial
 
 
 def render_quality(report, assets):

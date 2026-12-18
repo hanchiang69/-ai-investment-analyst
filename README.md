@@ -1,4 +1,6 @@
-# AI Investment Analyst v0.1
+# AI Investment Analyst v0.2 開發版｜第一階段
+
+既有 Windows 環境請直接看 [分支更新與隔離驗收](docs/v0.2.md#windows-11-驗收)。正式版保留在 [v0.1.1](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.1.1)。
 
 個人用台美股日線、台股法人及美元兌新台幣收盤資料工具。僅擷取、檢核、儲存與匯出。無券商連線、下單、策略、指標或圖形介面。
 
@@ -31,7 +33,7 @@ notepad .env
 
 先看品質報告的「嚴格驗收」、「日常批次」及「資料品質與分析使用限制」。按標的、日期及欄位分開判定。A 允許，B 須確認兩個來源在指定期間與條件下結論一致才警告允許，C 限制，D 暫停。沒有實際條件時，B 維持限制。即使整段成交量有差異，雙來源已驗證的價格仍可使用。系統目前不產生投資分析或買賣建議。
 
-- 一般模式回傳 0 表示批次可繼續，仍須依報告限制個別用途。若只有孤立 B 級衝突，嚴格驗收仍未通過，日常批次可回傳 0。台股非核對月份、歷史法人與央行匯率原本只有單一來源，相關用途列 C。
+- 一般模式回傳 0 表示批次可繼續，仍須依報告限制個別用途。若只有孤立 B 級衝突，嚴格驗收仍未通過，日常批次可回傳 0。台股日 K 依實際範圍跨月逐日核對。歷史法人、央行匯率及公司行動僅單一來源時列 C。
 - 一般模式回傳 2 表示有待處理項目，例如美股來源不足、重大差異、缺報或指定日無法確認。正常標的照常處理及輸出。獨立驗收、離線重播及新版離線驗收以嚴格結果回傳 0 或 2。1 代表參數、執行或檔案核對錯誤。
 - 每個可比但不一致的欄位保留兩份原值與 OPEN 狀態。衝突資料庫只追加紀錄，不會因再查一致就自動結案。細節及查詢方式見 [分級與追溯](docs/資料品質.md)。
 
@@ -64,6 +66,16 @@ notepad .env
 - 403 可能來自服務或代理，429 表示限流。請查看日誌，稍後重跑同一日期。401 請檢查金鑰。請勿停用憑證驗證。網路需可連線至 api.finmindtrade.com、www.twse.com.tw、api.twelvedata.com、www.cbc.gov.tw 及 Yahoo Finance 相關主機。
 - 開啟 CSV 時請在 Excel 的「資料」→「從文字/CSV」將股票代號設為文字，保留 0050 和 009816 前導零。JSON 保留字串代號及原始精度。摘要表將價格顯示到小數第二位，匯率到第三位。
 
+### 跨月與公司行動
+
+首次核對 2026-12-17 會查詢四檔共 50 份 TWSE 月表。因請求間隔至少 3.1 秒，請預留數分鐘。下次沿用同一個資料目錄，程式會檢查既有月表的有效期、日曆、欄位及原始檔。若需專門檢查十月修訂，執行以下指令。
+
+```powershell
+.\.venv\Scripts\python.exe -m analyst --date 2026-12-17 --recheck-month 2026-10 --data-dir data\check
+```
+
+報告會列出每個月份的查詢或快取狀態、修訂、公司行動及各指標的資料需求。日 K 保留來源口徑。調整日 K 以指定日為基準、僅供核對，不能與日 K 拼接。SQLite 新增 twse_months、revisions、corporate_actions、adjusted_bars，沿用既有資料庫時自動建表。詳見 [口徑、預熱與驗收](docs/v0.2.md)。
+
 ## 專案結構
 
 ```text
@@ -78,6 +90,9 @@ AI-Investment-Analyst/
 │  ├─ report.py         分級報告及嚴格與日常結果
 │  ├─ review.py         舊版獨立報告離線重播
 │  ├─ diagnose.py       離線診斷
+│  ├─ history.py        月表快取與同來源修訂
+│  ├─ adjustments.py    公司行動與調整價格
+│  ├─ readiness.py      交易日、預熱及品質檢查
 │  ├─ pipeline.py       增量、備援、交叉核對及統計
 │  ├─ store.py          SQLite 與檢視表
 │  └─ verify.py         本機驗收
@@ -87,7 +102,7 @@ AI-Investment-Analyst/
 ├─ .env.example
 ├─ .gitignore
 ├─ README.md
-├─ PROGRESS.md          開發進度與 Windows 驗收步驟
+├─ PROGRESS.md          開發進度與歷史驗收
 └─ data/                首次執行時建立，不進入 Git
    ├─ quality.sqlite3   跨批次衝突紀錄 data_conflicts
    ├─ market.sqlite3
@@ -96,6 +111,8 @@ AI-Investment-Analyst/
    ├─ yf-cache/         套件私有快取，請勿分享
    └─ runs/<UTC時間>/   每次獨立輸出
       ├─ 日K.csv、日K.json
+      ├─ 公司行動.csv、公司行動.json
+      ├─ 調整日K.csv、調整日K.json
       ├─ 法人.csv、法人.json
       ├─ 匯率.csv、匯率.json
       ├─ 品質報告.md、品質報告.json

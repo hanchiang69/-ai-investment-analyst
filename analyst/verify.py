@@ -109,6 +109,119 @@ def verify_quality(root, report, data, refs):
                 )
 
 
+def verify_foundation(root, directory, db, report, data, refs):
+    from .adjustments import DIVIDEND, SPLIT, adjusted, tw_events, us_events
+    from .history import raw_object
+    from .sources import twse_rows
+
+    run = report["執行時間"]
+    raw = root / "raw"
+    for name, table, field, date_key in (
+        ("公司行動", "corporate_actions", "來源", "生效日"),
+        ("調整日K", "adjusted_bars", "基礎來源", "交易日期"),
+    ):
+        rows = json.loads((directory / (name + ".json")).read_bytes())
+        saved = db.execute(
+            f"SELECT code,day,source,payload FROM {table} WHERE run=? ORDER BY rowid", (run,)
+        ).fetchall()
+        with (directory / (name + ".csv")).open(encoding="utf-8-sig", newline="") as f:
+            flat = list(csv.DictReader(f))
+        check(len(rows) == len(flat) == len(saved), name + " 筆數不符")
+        for row, record, csv_row in zip(rows, saved, flat, strict=True):
+            code, d, source, payload = record
+            check(
+                (code, d, source) == (row["股票代號"], row[date_key], row[field])
+                and d <= TARGET
+                and json.loads(payload) == row,
+                name + " 與資料庫或指定日不符",
+            )
+            check(
+                all(csv_row[k] == ("" if v is None else str(v)) for k, v in row.items()),
+                name + " CSV 欄位不符",
+            )
+            refs.add(row["原始檔"])
+        data[name] = rows
+    check(report["公司行動"] == data["公司行動"], "公司行動報告不符")
+    for item in report["行情修訂"]:
+        saved = db.execute(
+            "SELECT payload FROM revisions WHERE id=?", (item["修訂編號"],)
+        ).fetchone()
+        check(
+            saved and json.loads(saved[0]) == {k: v for k, v in item.items() if k != "修訂編號"},
+            "歷史修訂不符",
+        )
+        refs.update([item["原始檔一"], item["原始檔二"]])
+    for s in report["標的"]:
+        code, dates = s["代號"], s["預期交易日"]
+        bars = {r["交易日期"]: r for r in data["日K"] if r["股票代號"] == code}
+        info = s["調整行情"]
+        refs.update(info["原始檔"])
+        derived = [r for r in data["調整日K"] if r["股票代號"] == code]
+        check(len(derived) == info["筆數"], code + " 調整筆數不符")
+        if s["交易所"] == "TWSE":
+            official = s["證交所日K"]
+            check(dates == sorted(bars) and dates[-1] == TARGET, code + " 預期與實際日期不符")
+            check(set(official) <= set(dates), code + " 月表日期越界")
+            saved_official = dict(
+                db.execute(
+                    "SELECT day,payload FROM observations WHERE kind='核對' AND code=? AND source='TWSE' AND day BETWEEN ? AND ?",
+                    (code, dates[0], dates[-1]),
+                )
+            )
+            check(
+                all(
+                    d in saved_official and json.loads(saved_official[d]) == r
+                    for d, r in official.items()
+                ),
+                code + " 證交所月表與 SQLite 不符",
+            )
+            for month in s["月表核對"]:
+                expected = [d for d in dates if d[:7] == month["月份"]]
+                missing = [d for d in expected if d not in official or defects(official[d])]
+                check(
+                    missing == month["缺漏或異常"]
+                    and month["有效"] == len(expected) - len(missing)
+                    and month["預期"] == len(expected),
+                    code + " 月表統計不符",
+                )
+                rows = {d: official[d] for d in expected if d in official}
+                if rows:
+                    first = next(iter(rows.values()))
+                    ref = {k: first[k] for k in ("原始檔", "資料擷取時間")}
+                    source = twse_rows(code, expected[-1], raw_object(raw, ref["原始檔"]), ref)
+                    check(
+                        rows == {d: source[d] for d in expected if d in source},
+                        code + " 月表原文不符",
+                    )
+            check(
+                [m["月份"] for m in s["月表核對"]] == sorted({d[:7] for d in dates}),
+                code + " 月份缺漏",
+            )
+        if not derived:
+            check(info["狀態"] == "暫停", code + " 缺少調整狀態")
+            continue
+        if s["交易所"] == "TWSE":
+            inputs = {}
+            for key in (SPLIT, DIVIDEND):
+                ref = info["事件查詢"][key]
+                obj = raw_object(raw, ref["原始檔"])
+                check(obj["status"] == 200, code + " 公司行動來源異常")
+                inputs[key] = (obj["data"], ref)
+            events = tw_events(code, dates, inputs)
+        else:
+            events = us_events(raw, s, dates)
+        events.sort(key=lambda e: e["生效日"])
+        check(
+            events == [e for e in data["公司行動"] if e["股票代號"] == code]
+            and info["生效日"] == {e["生效日"]: e["類型"] for e in events},
+            code + " 公司行動重播不符",
+        )
+        check(adjusted(s, bars, events) == derived, code + " 調整日線重算不符")
+    print(
+        f"跨月核對、{len(data['公司行動'])} 筆公司行動與 {len(data['調整日K'])} 筆調整價格離線檢查通過。"
+    )
+
+
 def verify(root):
     runs = sorted((root / "runs").glob("*/品質報告.json"))
     check(runs, "找不到品質報告，請先執行指定日查詢")
@@ -159,6 +272,8 @@ def verify(root):
                 refs.add(row["原始檔"])
                 if row.get("證交所原始檔"):
                     refs.add(row["證交所原始檔"])
+        if "行情基礎版本" in report:
+            verify_foundation(root, directory, connection, report, data, refs)
     finally:
         connection.close()
     if "品質規則版本" in report:
