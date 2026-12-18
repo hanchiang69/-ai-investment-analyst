@@ -1,8 +1,8 @@
-# AI Investment Analyst v0.2 開發版｜第一階段
+# AI Investment Analyst v0.2 開發版｜第二階段
 
-既有 Windows 環境請直接看 [分支更新與隔離驗收](docs/v0.2.md#windows-11-驗收)。正式版保留在 [v0.1.1](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.1.1)。
+既有 Windows 環境請直接看 [技術指標與 Windows 驗收](docs/技術指標.md#windows-11-驗收)。正式版保留在 [v0.1.1](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.1.1)。
 
-個人用台美股日線、台股法人及美元兌新台幣收盤資料工具。僅擷取、檢核、儲存與匯出。無券商連線、下單、策略、指標或圖形介面。
+個人用台美股日線、台股法人及美元兌新台幣收盤資料工具。一般模式會擷取、檢核、儲存行情，依用途限制計算並匯出指定日技術指標。無券商連線、下單、選股策略或圖形介面。
 
 ## Windows 11 快速開始
 
@@ -76,6 +76,10 @@ notepad .env
 
 報告會列出每個月份的查詢或快取狀態、修訂、公司行動及各指標的資料需求。日 K 保留來源口徑。調整日 K 以指定日為基準、僅供核對，不能與日 K 拼接。SQLite 新增 twse_months、revisions、corporate_actions、adjusted_bars，沿用既有資料庫時自動建表。詳見 [口徑、預熱與驗收](docs/v0.2.md)。
 
+### 指定日技術指標
+
+一般模式新增 MA5／20／60、Wilder RSI14、成交量均線、相對成交量、成交量變化率、有效上漲波段、六個回撤價與止跌狀態。每檔 19 項，輸出到技術指標 CSV、JSON、品質報告及 SQLite indicators 表。原始行情的嚴格驗收、衝突及調整口徑維持原規則。請先查看「使用」與「原因」。空值可能表示資料受限、無適用波段或公式未定義。詳見 [計算、判定與實機驗收](docs/技術指標.md)。
+
 ## 專案結構
 
 ```text
@@ -93,6 +97,8 @@ AI-Investment-Analyst/
 │  ├─ history.py        月表快取與同來源修訂
 │  ├─ adjustments.py    公司行動與調整價格
 │  ├─ readiness.py      交易日、預熱及品質檢查
+│  ├─ technical.py      數值公式、波段、回撤及止跌條件
+│  ├─ indicators.py     依品質與期間核准計算、記錄使用限制
 │  ├─ pipeline.py       增量、備援、交叉核對及統計
 │  ├─ store.py          SQLite 與檢視表
 │  └─ verify.py         本機驗收
@@ -110,6 +116,7 @@ AI-Investment-Analyst/
    ├─ raw/              以 SHA-256 命名的原始回應本文
    ├─ yf-cache/         套件私有快取，請勿分享
    └─ runs/<UTC時間>/   每次獨立輸出
+      ├─ 技術指標.csv、技術指標.json
       ├─ 日K.csv、日K.json
       ├─ 公司行動.csv、公司行動.json
       ├─ 調整日K.csv、調整日K.json

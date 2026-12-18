@@ -222,6 +222,36 @@ def verify_foundation(root, directory, db, report, data, refs):
     )
 
 
+def verify_indicators(directory, db, report, rows):
+    from .indicators import VERSION, calculate
+
+    check(report.get("技術指標版本") == VERSION, "技術指標版本不符")
+    expected = calculate(report, rows)
+    values = json.loads((directory / "技術指標.json").read_bytes())
+    check(values == report["技術指標"] == expected, "技術指標與輸入或使用限制不符")
+    saved = db.execute(
+        "SELECT code,day,name,payload FROM indicators WHERE run=? ORDER BY rowid",
+        (report["執行時間"],),
+    ).fetchall()
+    with (directory / "技術指標.csv").open(encoding="utf-8-sig", newline="") as f:
+        flat = list(csv.DictReader(f))
+    check(len(flat) == len(saved) == len(values), "技術指標筆數不符")
+    for item, record, row in zip(values, saved, flat, strict=True):
+        code, d, name, body = record
+        check(
+            (code, d, name) == (item["股票代號"], item["指定日"], item["指標"])
+            and json.loads(body) == item,
+            "技術指標與 SQLite 不符",
+        )
+        details = json.loads(row.pop("明細"))
+        check(
+            details == item["明細"]
+            and row == {k: "" if v is None else str(v) for k, v in item.items() if k != "明細"},
+            "技術指標 CSV 不符",
+        )
+    print(f"技術指標 {len(values)} 項重算及輸出檢查通過（含受限及不適用項目）。")
+
+
 def verify(root):
     runs = sorted((root / "runs").glob("*/品質報告.json"))
     check(runs, "找不到品質報告，請先執行指定日查詢")
@@ -274,6 +304,12 @@ def verify(root):
                     refs.add(row["證交所原始檔"])
         if "行情基礎版本" in report:
             verify_foundation(root, directory, connection, report, data, refs)
+        if (
+            "技術指標版本" in report
+            or "技術指標" in report
+            or (directory / "技術指標.json").exists()
+        ):
+            verify_indicators(directory, connection, report, data["日K"])
     finally:
         connection.close()
     if "品質規則版本" in report:

@@ -1,5 +1,13 @@
 # AI Investment Analyst 開發進度
 
+## v0.2 第二階段｜核心技術指標
+
+第一階段程式保存點 `fa78a64`，Windows 驗收紀錄 `d3b84ff`、`9d5fa2c`。第二階段沿用原分支，尚未合併至 main。
+
+- 已實作 MA5／20／60、Wilder RSI14、成交量 MA5／20／60、相對成交量 20、成交量變化率 1／5／20、已確認上漲波段、六層斐波那契回撤及三種止跌狀態。依輸入分級控制結果，保留 B 級條件重算與各自的使用範圍。每檔 19 項，輸出至 SQLite、CSV、JSON 及品質報告。
+- 雲端 121 項離線測試通過，含原有 91 項及 30 項新測試。以保存行情離線重播，全量、增量與十月重核三份輸入的 114 項結果逐項一致。見 [驗收紀錄](docs/驗收.md)。
+- **待第二階段 Windows 11 驗收**。參閱 [技術指標規格及 PowerShell 指令](docs/技術指標.md)。雲端無個人 Twelve Data 金鑰，美股雙來源的指標分流已測合成資料，實機結果仍待確認。未開始第三階段 MA120／200、EMA、MACD 及布林通道，未開發選股、買賣建議或自動下單。
+
 ## v0.2 第一階段｜行情資料基礎強化
 
 [PR #1](https://github.com/hanchiang69/-ai-investment-analyst/pull/1) 已合併。main 與 [v0.1.1 正式版本](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.1.1) 同指向 `f76c03e`。本階段從此版建立 `codex/v0.2-technical-indicators`，未變更正式版。舊版 Windows 程式驗收點為 `e29ed39`，文件更新至 `1893adf`。

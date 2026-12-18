@@ -11,6 +11,9 @@ class Store:
         self.revisions = []
         self.db = sqlite3.connect(path)
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS indicators(
+          run TEXT,code TEXT,day TEXT,name TEXT,payload TEXT NOT NULL,
+          PRIMARY KEY(run,code,day,name));
         CREATE TABLE IF NOT EXISTS adjusted_bars(
           run TEXT,code TEXT,day TEXT,anchor TEXT,source TEXT,payload TEXT NOT NULL,
           PRIMARY KEY(run,code,day));
@@ -109,6 +112,22 @@ class Store:
                         json.dumps(r, ensure_ascii=False, allow_nan=False),
                     )
                     for r in output["公司行動"]
+                ],
+            )
+
+    def save_indicators(self, run, rows):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO indicators VALUES(?,?,?,?,?)",
+                [
+                    (
+                        run,
+                        r["股票代號"],
+                        r["指定日"],
+                        r["指標"],
+                        json.dumps(r, ensure_ascii=False, allow_nan=False),
+                    )
+                    for r in rows
                 ],
             )
 

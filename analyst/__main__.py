@@ -1,6 +1,7 @@
 """命令列入口。"""
 
 import argparse
+import csv
 import json
 import logging
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
+from . import indicators
 from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
@@ -17,7 +19,7 @@ from .report import quality_report
 from .sources import Client
 from .store import Store, save_conflicts
 
-HELP = """AI Investment Analyst v0.2　行情擷取與品質檢查
+HELP = """AI Investment Analyst v0.2　行情擷取、品質檢查與指定日技術指標
 
 用法　python -m analyst [--check-us | --diagnose-us] [--date 年-月-日] [--refresh | --recheck-month 年-月] [--data-dir 資料夾]
   --check-us   僅重查美股兩個來源並逐日交叉驗證，不變更正式行情庫
@@ -62,6 +64,20 @@ def write_json(path, value):
     path.write_text(
         json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
     )
+
+
+def export_indicators(folder, report, db, rows):
+    values = indicators.calculate(report, rows)
+    report["技術指標版本"] = indicators.VERSION
+    report["技術指標"] = values
+    write_json(folder / "技術指標.json", values)
+    with (folder / "技術指標.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(values[0]))
+        writer.writeheader()
+        for item in values:
+            writer.writerow(item | {"明細": json.dumps(item["明細"], ensure_ascii=False)})
+    db.save_indicators(report["執行時間"], values)
+    return indicators.render(values)
 
 
 def export(folder, pipeline, *, us_only=False):
@@ -150,6 +166,8 @@ def export(folder, pipeline, *, us_only=False):
         ]
     quality_lines, partial = quality_report(report, pipeline.output)
     lines += quality_lines
+    if "行情基礎版本" in report and not us_only:
+        lines += export_indicators(folder, report, pipeline.db, pipeline.output["日K"])
     lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
     if checks:
         lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")
