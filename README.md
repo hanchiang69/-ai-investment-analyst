@@ -14,7 +14,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m analyst.verify
 ```
 
-第一個測試指令只跑隔離的模擬案例。行情指令需要網路。最後一行離線驗收最近完成的 **2026-12-17** 結果，核對六檔的預期筆數、來源、日期、台股法人合計與指定日證交所狀態、匯率、SQLite、CSV 識別欄位、JSON 與原始檔雜湊。若來源還未發布指定日，驗收會指出報告尚有待處理項目。美股通過代表單一供應商的一般交易日 K 通過檢查。
+第一個測試指令只跑隔離的模擬案例。行情指令需要網路。最後一行離線驗收最近完成的 **2026-12-17** 結果，核對六檔的預期筆數、來源、日期、台股法人合計與指定日證交所狀態、匯率、SQLite、CSV 識別欄位、JSON 與原始檔雜湊。若來源還未發布指定日，驗收會指出報告尚有待處理項目。資料齊備和美股雙來源驗證分開顯示。詳細重測步驟見 [PROGRESS.md](PROGRESS.md)。
 
 ### 免費金鑰
 
@@ -26,6 +26,17 @@ notepad .env
 ```
 
 可直接設定環境變數 `FINMIND_TOKEN`、`TWELVE_DATA_API_KEY`。已存在的環境變數優先於 .env。請勿把金鑰寫在程式碼、指令參數、截圖、錯誤回報或 Git。預設資料、快取和 .env 均已忽略。自訂資料目錄請放在版控外。
+
+### 美股交叉驗證與離線診斷
+
+```powershell
+.\.venv\Scripts\python.exe -m analyst --check-us --date 2026-12-17
+.\.venv\Scripts\python.exe -m analyst --diagnose-us --date 2026-12-17
+```
+
+- `--check-us` 獨立重查 NVDA 和 VOO 的兩個來源。結果在 `data/us-checks/<UTC時間>/`，與一般報告分開，使用記憶體資料庫。缺少主來源時會保留備援資料並回傳 2。
+- `--diagnose-us` 不連網，讀取 `data/runs/` 中指定日最新的一般報告與對應原始檔，檢查雜湊後僅輸出受限欄位、狀態與日期統計。舊報告也能檢查。增量查詢只顯示當次請求區間。
+- 一般模式會查兩個美股來源，按交易日比對開高低收與成交量。收盤日缺少時不以其他日期代替。請分別查看「完整性」和「美股交叉驗證結果」。若已設定 Twelve Data 金鑰且雙來源驗證未通過，一般模式也會回傳 2。未設定金鑰時仍可執行單來源資料驗收。
 
 ### 日常與歷史更新
 
@@ -52,6 +63,9 @@ AI-Investment-Analyst/
 │  ├─ __main__.py       命令列、日誌與匯出
 │  ├─ model.py          標的、時區、日曆及檢核
 │  ├─ sources.py        資料來源、重試、原始回應
+│  ├─ twelve.py         Twelve Data 格式與欄位檢查
+│  ├─ us.py             美股雙來源逐日核對
+│  ├─ diagnose.py       離線診斷
 │  ├─ pipeline.py       增量、備援、交叉核對及統計
 │  ├─ store.py          SQLite 與檢視表
 │  └─ verify.py         本機驗收
@@ -63,6 +77,7 @@ AI-Investment-Analyst/
 ├─ README.md
 └─ data/                首次執行時建立，不進入 Git
    ├─ market.sqlite3
+   ├─ us-checks/        獨立美股驗證輸出
    ├─ raw/              以 SHA-256 命名的原始回應本文
    ├─ yf-cache/         套件私有快取，請勿分享
    └─ runs/<UTC時間>/   每次獨立輸出

@@ -1,6 +1,6 @@
 # AI Investment Analyst v0.1 開發進度
 
-更新日期為 2026-12-18。開發已暫停，保存分支為 `codex/v0.1-checkpoint`，基準為 `main` 的 `d886600`。本次保存不變更程式邏輯。分支及 PR 保留供後續檢閱，不合併。
+更新日期為 2026-12-18。從 `codex/v0.1-checkpoint` 的 `a8727a1` 繼續處理 v0.1 行情可靠性。PR #1 留在草稿，不合併至 main。
 
 ## 目前完成範圍
 
@@ -14,42 +14,70 @@
 |---|---|---|
 |FinMind|台股日 K、交易日曆與法人資料|匿名額度實測成功，可選填 FINMIND_TOKEN|
 |TWSE|指定月日成交表、指定日 T86 法人日報|四檔核對成功。雲端代理曾回覆 403，重試後成功|
-|Twelve Data|美股日 K 優先來源|官方示範權限回覆 401，尚待使用個人免費金鑰 TWELVE_DATA_API_KEY 實測|
-|yfinance|台美股備援|兩檔美股均為單一來源。0050 短區間探測曾缺收盤值|
+|Twelve Data|美股日 K 優先來源|官方目錄兩檔均為 Basic。Windows 個人金鑰實測 HTTP 200，修正後仍需重跑|
+|yfinance|台美股備援|美股也用於獨立逐日核對。0050 短區間探測曾缺收盤值|
 |台灣中央銀行|USD/TWD 公開日表|已取得 250 筆，尚無獨立外匯休市曆|
 
 來源規格、額度、價格調整口徑及限制見 [API 文件](docs/API.md)。安裝、命令列參數、資料目錄與結束碼見 [README](README.md)。
 
-## 驗收與保存狀態
+## 原始保存點驗收（修正前）
 
 - 2026-12-17 實際結果共 1,460 筆日 K。009816 自可查首日 2026-02-03 起共 210 筆，其餘五檔各 250 筆。四檔台股共 960 筆法人。指定月 52 筆日 K 和指定日四檔法人與證交所一致，詳見 [驗收摘要](docs/驗收.md)。
 - 同一日期重跑只重新查詢末兩個交易日的日 K 和法人。央行重查第一頁。行情擷取與離線模擬測試分開執行。
 - 暫停前在 Linux、Python 3.12.14 重新執行 22 項離線單元測試，全數通過。離線驗收也通過，核對 SQLite、JSON、CSV 識別欄位與 31 份引用原始回應的雜湊。此次未重新下載行情。
 - 保存前已逐檔比對原始專案備份及本機行情備份。Git 僅收錄程式、測試、文件、依賴清單、忽略規則及空白設定範例。完整驗收數值、行情檔、原始回應、快取、日誌、壓縮檔、資料庫及本機憑證留在版控外。重新複製儲存庫不會包含個人資料庫。
 
-## Windows 11 重現方式
+## Windows 11 問題定位
 
-需要 64 位元 Python 3.11 以上，建議 3.11 或 3.12。SQLite 使用 Python 內建模組。requests、pandas、exchange-calendars、tzdata、beautifulsoup4、python-dotenv、yfinance 的版本以 requirements.txt 為準。僅在需要連線擷取時設定網路與可選的環境變數。可依 .env.example 在本機建立 .env，勿提交金鑰。
+- 使用者實機為 64 位元 Python 3.12.10。虛擬環境、依賴安裝、pip check 及 .env 忽略檢查均通過。原有測試 22/22，耗時 0.315 秒。原版完整重查約 19 秒，四檔台股符合預期。
+- 個人金鑰查 NVDA 和 VOO 都是 HTTP 200，各 249 筆，涵蓋 2025-12-19 至 2026-12-16。與 250 個預期交易日比對，兩者都只缺 2026-12-17，沒有重複或越界。
+- NVDA 實際為 XNGS，舊版僅接受 XNAS。VOO 的 ARCX 符合規則，但缺期末交易日，舊版選用具有完整資料的 yfinance。原本只印最終來源，無法從日誌辨識這個過程。
+- 使用官方示範權限，以 AAPL 對照相同區間。純日期 end_date 得到 249 筆且止於 12 月 16 日，改成交易所當地 12 月 17 日 23 時 59 分 59 秒後得到 250 筆且包含指定日。此結果支持日期邊界的診斷。NVDA、VOO 的修正後結果仍須本機驗證。
 
-在根目錄開啟 PowerShell，安裝依賴後執行隔離測試。
+## 本次修正與已執行測試
+
+- 依商品目錄修正 Nasdaq MIC，分欄記錄預期值與實際值。結束參數改用當地日末，仍檢查交易日集合、指定日、時區、重複、越界和 OHLCV。禁止由快取補回本次重查缺少的日期。
+- 一般流程會核對兩個美股來源，即使主來源資料完整也查 yfinance。保留每個來源的回應與選用原因。另可用獨立模式重新查詢，不更新正式 SQLite。
+- Linux、Python 3.12.14 離線測試 42/42 通過，含原有 22 項及新增 20 項。回歸案例包括 249 筆缺末日、舊快取、錯誤 MIC、日期邊界、重複、異常量、價格衝突、分割及憑證遮蔽。
+- 雲端未使用個人金鑰。全量重查取得四檔台股合計 960 筆日 K、兩檔美股各 250 筆 yfinance 日 K、960 筆法人及 250 筆央行匯率。資料庫與 23 份引用原始檔離線核對通過。獨立模式在缺少主來源時回報未通過並回傳 2。這項測試不代表雙來源實機驗收已完成。
+
+## Windows 11 重新驗證
+
+在原專案根目錄開啟 PowerShell。保留既有 .env、.venv 和 data。以下適用於 Git 工作目錄，若尚有本機程式改動，請先檢閱，勿強制覆蓋。
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m tests
+git status --short --branch
+git switch codex/v0.1-checkpoint
+git pull --ff-only origin codex/v0.1-checkpoint
+git check-ignore .env
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pip check
+& $py -m tests
 ```
 
-下次需要重現指定日驗收時，先查詢再離線核對。若已還原該日完整資料庫及輸出，可直接執行第二行。
+使用 ZIP 時請下載分支新版，將新版 analyst、tests、README.md、docs 與 PROGRESS.md 更新到專案目錄。沿用 Python 3.12.10 與 requirements.txt，無新增依賴。新安裝方式見 README。
+
+先離線對照一般模式上一次報告，再單獨重查兩檔。診斷只印出白名單欄位、狀態和日期統計。請勿傳送 .env、API Key、HTTP 標頭、完整原始回應或快取。
 
 ```powershell
-.\.venv\Scripts\python.exe -m analyst --date 2026-12-17
-.\.venv\Scripts\python.exe -m analyst.verify
+& $py -m analyst --diagnose-us --date 2026-12-17
+& $py -m analyst --check-us --date 2026-12-17
+$LASTEXITCODE
+$run = Get-ChildItem .\data\us-checks -Directory | Sort-Object Name -Descending | Select-Object -First 1
+Get-Content (Join-Path $run.FullName '品質報告.md') -Encoding UTF8
 ```
 
-執行 `python -m analyst` 可更新各市場最近已收盤日。請使用已安裝依賴的虛擬環境。
+檢查每檔兩個來源各有 250 個有效交易日、包含 12 月 17 日。四價換算至美分、成交量按整股相等才算一致。通過需每檔 250 日一致且無缺漏、重複、越界、異常或請求錯誤。結束碼 2 代表仍有待查項目，請保留品質報告。品質報告.json 的「標的 → 美股交叉驗證 → 逐日」可查看每一欄差異與兩邊原值。禁止平均或拼接。
 
-## 尚待處理與下次順序
+再執行完整重查與離線驗收，最後重跑同日檢查增量更新。一般報告存於 data/runs。
 
-1. 在 Windows 11 實機驗證安裝、繁體中文輸出和同日重跑。目前只完成 Windows 64 位元 Python 3.11 套件解析預檢。
-2. 使用個人免費 Twelve Data 金鑰確認 NVDA、VOO 歷史可用範圍，逐日核對備援價格、成交量及分割調整差異。
-3. 釐清 XTAI 與 FinMind 在 2026-07-10、2026-10-23 的交易日差異，目前採 FinMind。再評估上市與停牌主檔、外匯營業日曆及公司行動修訂追蹤。
+```powershell
+& $py -m analyst --date 2026-12-17 --refresh
+$LASTEXITCODE
+& $py -m analyst --diagnose-us --date 2026-12-17
+& $py -m analyst.verify
+& $py -m analyst --date 2026-12-17
+$LASTEXITCODE
+```
+
+若出現 429，請待免費額度恢復再重跑。下一步以修正後的 Windows 主來源與逐日差異為準。後續再評估個股停牌、股本變動及外匯日曆。暫不開發技術指標、選股、交易或投資分析。

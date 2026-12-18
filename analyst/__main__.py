@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
+from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
 from .sources import Client
@@ -17,7 +18,9 @@ from .store import Store
 
 HELP = """AI Investment Analyst v0.1　行情擷取與品質檢查
 
-用法　python -m analyst [--date 年-月-日] [--refresh] [--data-dir 資料夾]
+用法　python -m analyst [--check-us | --diagnose-us] [--date 年-月-日] [--refresh] [--data-dir 資料夾]
+  --check-us   僅重查美股兩個來源並逐日交叉驗證，不變更既有資料庫
+  --diagnose-us   離線檢查最近一次一般行情的 Twelve Data 原始回應
   --date       指定各市場當地日期，範例 2026-12-17，預設為各市場最近已收盤日
   --refresh    重查完整歷史區間，預設增量更新
   --data-dir   保存資料、原始回應及報告的資料夾，預設 data
@@ -31,6 +34,9 @@ class Parser(argparse.ArgumentParser):
 
 def parse_args(args):
     parser = Parser(add_help=False, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-us", action="store_true")
+    mode.add_argument("--diagnose-us", action="store_true")
     parser.add_argument("--date")
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--data-dir", default="data", type=Path)
@@ -46,9 +52,11 @@ def write_json(path, value):
     )
 
 
-def export(folder, pipeline):
+def export(folder, pipeline, *, us_only=False):
     report = pipeline.report
     for name, rows in pipeline.output.items():
+        if us_only and name != "日K":
+            continue
         write_json(folder / (name + ".json"), rows)
         headers = {
             "日K": ["股票代號", "交易日期", *FIELDS],
@@ -88,37 +96,61 @@ def export(folder, pipeline):
             f"{len(s.get('缺漏', []))}|{len(s.get('異常', {}))}|{len(s.get('衝突', {}))}|"
             f"{display}|{r['狀態']}|"
         )
-    lines += [
-        "",
-        "## 台股法人買賣超（股）",
-        "",
-        "|代號|歷史筆數|外資|投信|自營商|合計|指定日驗證|",
-        "|---|---:|---:|---:|---:|---:|---|",
-    ]
-    for s in report["標的"]:
-        if "指定日法人" in s:
-            r = s["指定日法人"]
-            values = "|".join(str(r[k]) if r.get(k) is not None else "" for k in NET)
-            lines.append(f"|{s['代號']}|{s['法人筆數']}|{values}|{r['資料驗證狀態']}|")
-    fx = report["匯率"]
-    rate = fx["指定日結果"].get("每美元新台幣")
-    incomplete |= rate is None or bool(fx["異常"]) or fx["筆數"] < 250
-    label = f"每美元 {rate:.3f} 元新台幣" if rate is not None else "無指定日匯率"
-    lines += [
-        "",
-        "## 央行銀行間收盤匯率",
-        "",
-        f"{fx['指定日']}　{label}，共 {fx['筆數']} 筆。",
-        "",
-        "## 核對範圍",
-        "",
-        "台股核對指定月的證交所日成交表及指定日法人日報。"
-        "美股單一來源僅驗證日線欄位與交易時段。央行使用獨立發布日序列。",
-        "",
-        "## 警示",
-        "",
-    ] + ["- " + m for m in report["警示"]]
+    checks = [s for s in report["標的"] if "美股交叉驗證" in s]
+    if checks:
+        lines += [
+            "",
+            "## 美股雙來源交叉驗證",
+            "",
+            "以美分比較四價，以整股比較成交量。完整原值及美分以下差異見品質報告.json。",
+            "",
+            "|代號|來源|回傳|區間有效|缺漏或異常|",
+            "|---|---|---:|---:|---:|",
+        ]
+        for s in checks:
+            for source, query in s["來源查詢"].items():
+                lines.append(
+                    f"|{s['代號']}|{source}|{query['回傳筆數']}|{query['區間有效筆數']}|{len(query['缺漏或異常日期'])}|"
+                )
+        lines.append("")
+        for s in checks:
+            c = s["美股交叉驗證"]
+            lines.append(
+                f"- {s['代號']} 一致 {c['一致筆數']} 日，衝突 {c['衝突筆數']} 日，未比對 {c['未比對筆數']} 日。指定日{c['指定日']}。{s['選用原因']}。"
+            )
+        passed = len(checks) == 2 and all(s["美股交叉驗證"]["通過"] for s in checks)
+        report["美股交叉驗證結果"] = "通過" if passed else "未通過"
+        if us_only or pipeline.c.td:
+            incomplete |= not passed
+    if not us_only:
+        lines += [
+            "",
+            "## 台股法人買賣超（股）",
+            "",
+            "|代號|歷史筆數|外資|投信|自營商|合計|指定日驗證|",
+            "|---|---:|---:|---:|---:|---:|---|",
+        ]
+        for s in report["標的"]:
+            if "指定日法人" in s:
+                r = s["指定日法人"]
+                values = "|".join(str(r[k]) if r.get(k) is not None else "" for k in NET)
+                lines.append(f"|{s['代號']}|{s['法人筆數']}|{values}|{r['資料驗證狀態']}|")
+        fx = report["匯率"]
+        rate = fx["指定日結果"].get("每美元新台幣")
+        incomplete |= rate is None or bool(fx["異常"]) or fx["筆數"] < 250
+        label = f"每美元 {rate:.3f} 元新台幣" if rate is not None else "無指定日匯率"
+        lines += [
+            "",
+            "## 央行銀行間收盤匯率",
+            "",
+            f"{fx['指定日']}　{label}，共 {fx['筆數']} 筆。",
+            "",
+            "台股核對指定月的證交所日成交表及指定日法人日報。央行使用獨立發布日序列。",
+        ]
+    lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
     report["完整性"] = "有待處理項目" if incomplete else "預期筆數及指定日資料齊備"
+    if checks:
+        lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")
     write_json(folder / "品質報告.json", report)
     (folder / "品質報告.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 2 if incomplete else 0
@@ -133,7 +165,9 @@ def main(args):
     load_dotenv(Path.cwd() / ".env", interpolate=False)
     now = datetime.now(timezone.utc)
     root = opts.data_dir
-    folder = root / "runs" / now.strftime("%Y%m%dT%H%M%S_%fZ")
+    if opts.diagnose_us:
+        return diagnose(root, opts.date)
+    folder = root / ("us-checks" if opts.check_us else "runs") / now.strftime("%Y%m%dT%H%M%S_%fZ")
     folder.mkdir(parents=True)
     logging.basicConfig(
         level=logging.INFO,
@@ -146,12 +180,13 @@ def main(args):
     )
     for name in ("yfinance", "urllib3", "peewee", "dotenv"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
-    db = Store(root / "market.sqlite3")
+    db = Store(":memory:" if opts.check_us else root / "market.sqlite3")
     client = Client(root / "raw")
     try:
-        pipeline = Pipeline(client, db, now, opts.refresh)
-        pipeline.run(opts.date)
-        code = export(folder, pipeline)
+        pipeline = Pipeline(client, db, now, opts.refresh or opts.check_us)
+        pipeline.run(opts.date, us_only=opts.check_us)
+        code = export(folder, pipeline, us_only=opts.check_us)
+        logging.info("美股雙來源驗證%s", pipeline.report.get("美股交叉驗證結果", "無法執行"))
         logging.info("%s。報告位於 %s", pipeline.report["完整性"], folder)
         return code
     finally:

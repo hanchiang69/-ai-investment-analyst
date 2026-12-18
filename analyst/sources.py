@@ -13,6 +13,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from .model import NET, Problem, day, institution, number, prices, utc
+from .twelve import decode
 
 FM = "https://api.finmindtrade.com/api/v4/data"
 TWSE = "https://www.twse.com.tw/rwd/zh/"
@@ -104,7 +105,7 @@ class Client:
                 symbol=a.code,
                 interval="1day",
                 start_date=start,
-                end_date=end,
+                end_date=end + "T23:59:59",
                 outputsize=5000,
                 adjust="none",
                 prepost="false",
@@ -115,22 +116,9 @@ class Client:
                 args,
                 "apikey " + self.td,
             )
-            if obj.get("status") != "ok":
-                raise Problem("Twelve Data 未提供行情，請檢查金鑰及方案")
-            m = obj["meta"]
-            mic = "XNAS" if a.code == "NVDA" else "ARCX"
-            if (
-                m["symbol"],
-                m["currency"],
-                m["interval"],
-                m["exchange_timezone"],
-                m["mic_code"],
-            ) != (a.code, a.currency, "1day", a.zone, mic):
-                raise Problem("Twelve Data 標的、交易所、幣別、週期或時區不符")
-            fields = ("open", "high", "low", "close", "volume")
-            return [
-                (day(i["datetime"]), prices([i.get(k) for k in fields]), ref) for i in obj["values"]
-            ]
+            if self.audit and isinstance(obj, dict) and isinstance(obj.get("values"), list):
+                self.audit[-1]["回傳筆數"] = len(obj["values"])
+            return decode(a, obj, ref, (self.fm, self.td))
         return self.yahoo(a, start, end)
 
     def yahoo(self, a, start, end):
@@ -185,11 +173,16 @@ class Client:
             # 以原始欄位為準，避免套件將空白成交量改為零或合併重複日。
             q = result["indicators"]["quote"][0]
             keys = ("open", "high", "low", "close", "volume")
+            splits = result.get("events", {}).get("splits", {})
+            split_days = {
+                datetime.fromtimestamp(event["date"], ZoneInfo(a.zone)).date().isoformat()
+                for event in splits.values()
+            }
             rows = []
             for n, stamp in enumerate(result["timestamp"]):
                 d = datetime.fromtimestamp(stamp, ZoneInfo(a.zone)).date().isoformat()
                 p = prices([q[k][n] for k in keys])
-                rows.append((d, p, ref))
+                rows.append((d, p, {**ref, "當日分割": d in split_days} if not a.tw else ref))
             return rows
 
     def chips(self, code, start, end):

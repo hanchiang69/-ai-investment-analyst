@@ -5,9 +5,11 @@ import hashlib
 import json
 import sqlite3
 import sys
+from datetime import date
 from pathlib import Path
 
-from .model import ASSETS, NET, Problem, defects
+from .model import ASSETS, NET, Problem, calendar, defects
+from .us import TD, YF, cross_check
 
 TARGET = "2026-12-17"
 
@@ -15,6 +17,38 @@ TARGET = "2026-12-17"
 def check(condition, msg):
     if not condition:
         raise Problem(msg)
+
+
+def verify_us(report, refs):
+    # 舊版保存點只有單一來源。新版另核對兩邊的原始檔及逐日狀態。
+    if "美股交叉驗證結果" not in report:
+        return
+    days = sorted(calendar(False, date.fromisoformat(TARGET)))[-250:]
+    checks = {s["代號"]: s["美股交叉驗證"] for s in report["標的"] if "美股交叉驗證" in s}
+    check(set(checks) == {"NVDA", "VOO"}, "美股驗證標的不完整")
+    for code, result in checks.items():
+        daily = result["逐日"]
+        check(sorted(daily) == days, code + " 雙來源驗證日期不完整")
+        sources = {source: {} for source in (TD, YF)}
+        for d, info in daily.items():
+            for source in sources:
+                if source in info:
+                    row = info[source]
+                    refs.add(row["原始檔"])
+                    check(row["異常"] or not defects(row), code + " 有未標示的異常日線")
+                    sources[source][d] = dict(row)
+        replay = cross_check(days, sources, TARGET)
+        check(
+            all(
+                result[key] == replay[key]
+                for key in ("一致筆數", "衝突筆數", "未比對筆數", "指定日", "逐日")
+            ),
+            code + " 雙來源統計或逐日明細不符",
+        )
+        check(not result["通過"] or replay["通過"], code + " 雙來源未符合驗收條件")
+    passed = all(s["通過"] for s in checks.values())
+    check(report["美股交叉驗證結果"] == ("通過" if passed else "未通過"), "美股交叉驗證結果不符")
+    print("美股雙來源驗證" + report["美股交叉驗證結果"])
 
 
 def verify(root):
@@ -33,6 +67,7 @@ def verify(root):
     )
     check(report["完整性"] == "預期筆數及指定日資料齊備", "最新報告有待處理項目，請查閱警示及缺漏")
     refs = {q["原始檔"] for q in report["查詢紀錄"]}
+    verify_us(report, refs)
     connection = sqlite3.connect(
         (root / "market.sqlite3").resolve().as_uri() + "?mode=ro", uri=True
     )

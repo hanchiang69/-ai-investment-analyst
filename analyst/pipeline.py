@@ -5,6 +5,7 @@ from collections import Counter
 from functools import partial
 from zoneinfo import ZoneInfo
 
+from . import us
 from .model import (
     ADJUST,
     ASSETS,
@@ -20,6 +21,7 @@ from .model import (
     taiwan_session,
 )
 from .sources import CBC, safe_error
+from .twelve import MetadataError
 
 
 def window(days, cached, refresh):
@@ -101,8 +103,11 @@ class Pipeline:
             cached = self.db.load("K", a.code, source, days[0], days[-1])
             cached = {d: r for d, r in cached.items() if d in days}
             start, end = window(days, cached, self.refresh)
+            audit_start = len(self.c.audit)
+            errors = []
             if source == "Twelve Data" and not self.c.td:
-                self.warn(a.code, Problem("未設定 Twelve Data 金鑰，略過主來源"))
+                errors.append("未設定 Twelve Data 金鑰，略過主來源")
+                self.warn(a.code, Problem(errors[0]))
                 raw = []
             else:
                 try:
@@ -123,7 +128,9 @@ class Pipeline:
                     if not raw:
                         raise Problem("查詢區間無資料")
                 except Exception as ex:
-                    self.warn(a.code + " " + source, ex)
+                    errors = ex.errors if isinstance(ex, MetadataError) else [safe_error(ex)]
+                    for message in errors:
+                        self.warn(a.code + " " + source, Problem(message))
                     raw = []
             counts = Counter(d for d, _, _ in raw)
             duplicates = sorted(d for d in counts if counts[d] > 1)
@@ -133,8 +140,9 @@ class Pipeline:
                     a.code + " " + source,
                     Problem(f"重複日期 {duplicates}，非交易日或越界日期 {rejected}"),
                 )
-            records = dict(cached)
-            if days[-1] in cached and days[-1] not in counts:
+            # 美股本次要求重查的區間只以這次回應核對，不能依舊快取通過。
+            records = dict(cached) if a.tw else {d: r for d, r in cached.items() if d < start}
+            if a.tw and days[-1] in cached and days[-1] not in counts:
                 self.warn(a.code + " " + source, Problem("本次未回傳最後交易日，僅有同日歷史快取"))
             for d, p, ref in raw:
                 if d in rejected:
@@ -175,13 +183,42 @@ class Pipeline:
                 r["衝突欄位"] = "、".join(diff)
                 if diff:
                     self.warn(a.code + " " + d, Problem("與證交所衝突：" + "、".join(diff)))
-            self.db.save("K", a.code, source, records)
+            if a.tw:
+                self.db.save("K", a.code, source, records)
             good = {d for d in records if not records[d]["異常"]}
             score = (days[-1] in good, len(good))
             choices.append((score, source, records))
-            if len(good) == len(days):
+            if not a.tw:
+                requests = self.c.audit[audit_start:]
+                count = requests[-1].get("回傳筆數", len(raw)) if requests else len(raw)
+                us.record_query(
+                    summary,
+                    a.code,
+                    source,
+                    days,
+                    start,
+                    end,
+                    count,
+                    good,
+                    duplicates,
+                    rejected,
+                    errors,
+                )
+            elif len(good) == len(days):
                 break
         _, source, rows = max(choices, key=lambda c: c[0])
+        if not a.tw:
+            us.finalize(summary, a.code, days, choices, source)
+            for _, name, records in choices:
+                self.db.save("K", a.code, name, records)
+            check = summary["美股交叉驗證"]
+            if not check["通過"]:
+                self.warn(
+                    a.code,
+                    Problem(
+                        f"美股雙來源驗證未通過，衝突 {check['衝突筆數']} 日，未比對 {check['未比對筆數']} 日，指定日{check['指定日']}"
+                    ),
+                )
         summary.update(
             來源=source,
             筆數=len(rows),
@@ -275,8 +312,10 @@ class Pipeline:
             "指定日結果": rows.get(target, {"資料驗證狀態": "指定日無匯率資料"}),
         }
 
-    def run(self, requested=None):
+    def run(self, requested=None, *, us_only=False):
         for tw, zone in ((True, TW), (False, US)):
+            if tw and us_only:
+                continue
             today = self.now.astimezone(ZoneInfo(zone)).date()
             end = min(requested or today, today)
             sched = self.sessions(tw, end)
