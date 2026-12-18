@@ -99,6 +99,11 @@ class Pipeline:
     def series(self, a, days, official, summary):
         preferred = "FinMind" if a.tw else "Twelve Data"
         choices = []
+        stale = {}
+        summary["預期交易日"] = days
+        summary["日期異常"] = {}
+        if a.tw:
+            summary["證交所日K"] = {d: r for d, r in official.items() if d in days}
         for source in (preferred, "yfinance"):
             cached = self.db.load("K", a.code, source, days[0], days[-1])
             cached = {d: r for d, r in cached.items() if d in days}
@@ -135,6 +140,13 @@ class Pipeline:
             counts = Counter(d for d, _, _ in raw)
             duplicates = sorted(d for d in counts if counts[d] > 1)
             rejected = sorted(d for d in counts if d not in days or not start <= d <= end)
+            for d in duplicates:
+                if d in days:
+                    summary["日期異常"][d] = source + " 日期重複"
+            if rejected or any("交易日期格式異常" in error for error in errors):
+                for d in days:
+                    if start <= d <= end:
+                        summary["日期異常"][d] = source + " 回應日期越界或格式錯誤，該查詢區間待核"
             if duplicates or rejected:
                 self.warn(
                     a.code + " " + source,
@@ -142,6 +154,13 @@ class Pipeline:
                 )
             # 美股本次要求重查的區間只以這次回應核對，不能依舊快取通過。
             records = dict(cached) if a.tw else {d: r for d, r in cached.items() if d < start}
+            stale[source] = [d for d in records if d >= start and d not in counts]
+            for r in records.values():
+                # 比對狀態只屬於當次執行，不沿用舊的官方核對結果。
+                r.pop("衝突欄位", None)
+                r.pop("證交所原始檔", None)
+                if not r["異常"]:
+                    r["資料驗證狀態"] = us.SINGLE
             if a.tw and days[-1] in cached and days[-1] not in counts:
                 self.warn(a.code + " " + source, Problem("本次未回傳最後交易日，僅有同日歷史快取"))
             for d, p, ref in raw:
@@ -151,8 +170,8 @@ class Pipeline:
                     self.db.discard("K", a.code, source, d)
                     records.pop(d, None)
                     continue
-                errors = defects(p)
-                status = "異常，無法驗證" if errors else "單一來源，欄位檢查通過"
+                issues = defects(p)
+                status = "異常，無法驗證" if issues else "單一來源，欄位檢查通過"
                 records[d] = {
                     "股票代號": a.code,
                     "名稱": a.name,
@@ -168,7 +187,7 @@ class Pipeline:
                     "價格調整方式": ADJUST[source],
                     "行情時段": "一般交易日K",
                     "資料驗證狀態": status,
-                    "異常": "、".join(errors),
+                    "異常": "、".join(issues),
                 }
             for d, r in records.items():
                 if d not in official or r["異常"]:
@@ -221,6 +240,7 @@ class Pipeline:
                 )
         summary.update(
             來源=source,
+            行情快取日=stale[source],
             筆數=len(rows),
             預期筆數=len(days),
             缺漏=sorted(set(days) - rows.keys()),
@@ -237,6 +257,11 @@ class Pipeline:
         rows = {d: r for d, r in rows.items() if d in days}
         start, end = window(days, rows, self.refresh)
         fresh = self.attempt(a.code + " 法人", lambda: self.c.chips(a.code, start, end), {})
+        summary["法人快取日"] = [d for d in rows if d >= start and d not in fresh]
+        summary["證交所法人"] = t86.get(a.code)
+        for r in rows.values():
+            r.pop("證交所原始檔", None)
+            r["資料驗證狀態"] = r.get("異常") or "單一來源，未交叉核對"
         if target in days and target not in fresh:
             self.warn(a.code, Problem("本次未取得指定日法人資料"))
         for d, r in fresh.items():
@@ -274,7 +299,7 @@ class Pipeline:
         code, src = "USD/TWD", "中央銀行"
         rows = self.db.load("匯率", code, src, "1900-01-01", target)
         cached = set(rows)
-        url, seen = CBC, set()
+        url, seen, duplicates = CBC, set(), set()
         for _ in range(60):
             if not url:
                 break
@@ -283,6 +308,7 @@ class Pipeline:
                 if d > target or d > self.now.astimezone(ZoneInfo(TW)).date().isoformat():
                     continue
                 if d in seen:
+                    duplicates.add(d)
                     self.warn("央行 " + d, Problem("重複匯率日期"))
                     self.db.discard("匯率", code, src, d)
                     rows.pop(d, None)
@@ -308,6 +334,7 @@ class Pipeline:
         self.report["匯率"] = {
             "指定日": target,
             "筆數": len(dates),
+            "重複日期": sorted(duplicates),
             "異常": [d for d in dates if rows[d]["資料驗證狀態"] == "匯率異常"],
             "指定日結果": rows.get(target, {"資料驗證狀態": "指定日無匯率資料"}),
         }

@@ -158,32 +158,7 @@ class Client:
                 raise Problem("yfinance 無資料或未取得可追溯原始回應")
             response, ref = responses[-1]
             result = response.json()["chart"]["result"][0]
-            m = result["meta"]
-            exchange = "TAI" if a.tw else {"NVDA": "NMS", "VOO": "PCX"}[a.code]
-            kind = "ETF" if a.kind == "ETF" else "EQUITY"
-            if (
-                m["symbol"],
-                m["currency"],
-                m["exchangeTimezoneName"],
-                m["exchangeName"],
-                m["instrumentType"],
-                m["dataGranularity"],
-            ) != (symbol, a.currency, a.zone, exchange, kind, "1d"):
-                raise Problem("yfinance 證券、交易所、幣別、週期或時區不符")
-            # 以原始欄位為準，避免套件將空白成交量改為零或合併重複日。
-            q = result["indicators"]["quote"][0]
-            keys = ("open", "high", "low", "close", "volume")
-            splits = result.get("events", {}).get("splits", {})
-            split_days = {
-                datetime.fromtimestamp(event["date"], ZoneInfo(a.zone)).date().isoformat()
-                for event in splits.values()
-            }
-            rows = []
-            for n, stamp in enumerate(result["timestamp"]):
-                d = datetime.fromtimestamp(stamp, ZoneInfo(a.zone)).date().isoformat()
-                p = prices([q[k][n] for k in keys])
-                rows.append((d, p, {**ref, "當日分割": d in split_days} if not a.tw else ref))
-            return rows
+            return yahoo_rows(a, result, ref)
 
     def chips(self, code, start, end):
         items, ref = self.finmind(
@@ -256,3 +231,34 @@ class Client:
             rows.append((d, {"每美元新台幣": number(rate), **ref}))
         link = page.select_one("li.next a[href]")
         return rows, urljoin(url, link["href"]) if link else None
+
+
+def yahoo_rows(a, result, ref):
+    """線上及離線重播共用相同市場、時區及欄位檢查。"""
+    symbol = a.code + (".TW" if a.tw else "")
+    m = result["meta"]
+    exchange = "TAI" if a.tw else {"NVDA": "NMS", "VOO": "PCX"}[a.code]
+    kind = "ETF" if a.kind == "ETF" else "EQUITY"
+    if (
+        m["symbol"],
+        m["currency"],
+        m["exchangeTimezoneName"],
+        m["exchangeName"],
+        m["instrumentType"],
+        m["dataGranularity"],
+    ) != (symbol, a.currency, a.zone, exchange, kind, "1d"):
+        raise Problem("yfinance 證券、交易所、幣別、週期或時區不符")
+    # 以原始欄位為準，避免套件將空白成交量改為零或合併重複日。
+    q = result["indicators"]["quote"][0]
+    keys = ("open", "high", "low", "close", "volume")
+    splits = result.get("events", {}).get("splits", {})
+    split_days = {
+        datetime.fromtimestamp(event["date"], ZoneInfo(a.zone)).date().isoformat()
+        for event in splits.values()
+    }
+    rows = []
+    for n, stamp in enumerate(result["timestamp"]):
+        d = datetime.fromtimestamp(stamp, ZoneInfo(a.zone)).date().isoformat()
+        p = prices([q[k][n] for k in keys])
+        rows.append((d, p, {**ref, "當日分割": d in split_days} if not a.tw else ref))
+    return rows

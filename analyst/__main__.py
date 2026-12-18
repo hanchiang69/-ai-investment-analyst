@@ -13,13 +13,14 @@ from dotenv import load_dotenv
 from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
+from .report import quality_report
 from .sources import Client
-from .store import Store
+from .store import Store, save_conflicts
 
 HELP = """AI Investment Analyst v0.1　行情擷取與品質檢查
 
 用法　python -m analyst [--check-us | --diagnose-us] [--date 年-月-日] [--refresh] [--data-dir 資料夾]
-  --check-us   僅重查美股兩個來源並逐日交叉驗證，不變更既有資料庫
+  --check-us   僅重查美股兩個來源並逐日交叉驗證，不變更正式行情庫
   --diagnose-us   離線檢查最近一次一般行情的 Twelve Data 原始回應
   --date       指定各市場當地日期，範例 2026-12-17，預設為各市場最近已收盤日
   --refresh    重查完整歷史區間，預設增量更新
@@ -75,21 +76,9 @@ def export(folder, pipeline, *, us_only=False):
         "|標的|指定日|來源|日K／預期|缺漏|異常|衝突|收盤價|驗證狀態|",
         "|---|---|---|---:|---:|---:|---:|---:|---|",
     ]
-    incomplete = any("快取" in w or "本次未" in w for w in report["警示"])
     for s in report["標的"]:
         r = s["指定日結果"]
         val = r["收盤價"]
-        incomplete |= (
-            val is None
-            or any(s.get(k) for k in ("缺漏", "異常", "衝突", "法人缺漏", "法人異常"))
-            or (
-                s["交易所"] == "TWSE"
-                and (
-                    r["狀態"] != "與證交所一致"
-                    or s.get("指定日法人", {}).get("資料驗證狀態") != "與證交所一致"
-                )
-            )
-        )
         display = "" if val is None else f"{val:.2f}"
         lines.append(
             f"|{s['代號']}|{s['指定日']}|{s.get('來源', '')}|{s['筆數']}/{s['預期筆數']}|"
@@ -120,8 +109,6 @@ def export(folder, pipeline, *, us_only=False):
             )
         passed = len(checks) == 2 and all(s["美股交叉驗證"]["通過"] for s in checks)
         report["美股交叉驗證結果"] = "通過" if passed else "未通過"
-        if us_only or pipeline.c.td:
-            incomplete |= not passed
     if not us_only:
         lines += [
             "",
@@ -137,7 +124,6 @@ def export(folder, pipeline, *, us_only=False):
                 lines.append(f"|{s['代號']}|{s['法人筆數']}|{values}|{r['資料驗證狀態']}|")
         fx = report["匯率"]
         rate = fx["指定日結果"].get("每美元新台幣")
-        incomplete |= rate is None or bool(fx["異常"]) or fx["筆數"] < 250
         label = f"每美元 {rate:.3f} 元新台幣" if rate is not None else "無指定日匯率"
         lines += [
             "",
@@ -147,13 +133,15 @@ def export(folder, pipeline, *, us_only=False):
             "",
             "台股核對指定月的證交所日成交表及指定日法人日報。央行使用獨立發布日序列。",
         ]
+    quality_lines, partial = quality_report(report, pipeline.output)
+    lines += quality_lines
     lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
-    report["完整性"] = "有待處理項目" if incomplete else "預期筆數及指定日資料齊備"
     if checks:
         lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")
     write_json(folder / "品質報告.json", report)
     (folder / "品質報告.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return 2 if incomplete else 0
+    failed = report["嚴格驗收"] != "通過" if us_only else partial
+    return 2 if failed else 0
 
 
 def main(args):
@@ -186,6 +174,13 @@ def main(args):
         pipeline = Pipeline(client, db, now, opts.refresh or opts.check_us)
         pipeline.run(opts.date, us_only=opts.check_us)
         code = export(folder, pipeline, us_only=opts.check_us)
+        save_conflicts(root / "quality.sqlite3", pipeline.report["衝突紀錄"])
+        logging.info(
+            "嚴格驗收%s。日常批次%s。衝突 %d 項。",
+            pipeline.report["嚴格驗收"],
+            pipeline.report["日常批次"],
+            len(pipeline.report["衝突紀錄"]),
+        )
         logging.info("美股雙來源驗證%s", pipeline.report.get("美股交叉驗證結果", "無法執行"))
         logging.info("%s。報告位於 %s", pipeline.report["完整性"], folder)
         return code

@@ -113,16 +113,25 @@ def prices(values):
     return dict(zip(FIELDS, [number(x, i == 4) for i, x in enumerate(values)], strict=True))
 
 
-def defects(p):
-    o, h, low, c, v = (p[k] for k in FIELDS)
+def price_defects(p):
+    o, h, low, c = (p.get(k) for k in FIELDS[:4])
     errors = []
     if any(x is None or x <= 0 for x in (o, h, low, c)):
         errors.append("價格缺漏或非正數")
     elif h < max(o, c, low) or low > min(o, c):
         errors.append("高低價範圍矛盾")
-    if v is None or not 0 < v <= 100_000_000_000:
-        errors.append("成交量缺漏或異常，須核對股數")
     return errors
+
+
+def volume_defects(p):
+    v = p.get("成交量")
+    if type(v) is not int or not 0 < v <= 100_000_000_000:
+        return ["成交量缺漏或異常，須核對股數"]
+    return []
+
+
+def defects(p):
+    return price_defects(p) + volume_defects(p)
 
 
 def compare(p, official):

@@ -5,10 +5,12 @@ import hashlib
 import json
 import sqlite3
 import sys
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
 from .model import ASSETS, NET, Problem, calendar, defects
+from .report import quality_report
 from .us import TD, YF, cross_check
 
 TARGET = "2026-12-17"
@@ -22,6 +24,7 @@ def check(condition, msg):
 def verify_us(report, refs):
     # 舊版保存點只有單一來源。新版另核對兩邊的原始檔及逐日狀態。
     if "美股交叉驗證結果" not in report:
+        check("品質規則版本" not in report, "缺少美股交叉驗證結果")
         return
     days = sorted(calendar(False, date.fromisoformat(TARGET)))[-250:]
     checks = {s["代號"]: s["美股交叉驗證"] for s in report["標的"] if "美股交叉驗證" in s}
@@ -45,10 +48,65 @@ def verify_us(report, refs):
             ),
             code + " 雙來源統計或逐日明細不符",
         )
-        check(not result["通過"] or replay["通過"], code + " 雙來源未符合驗收條件")
+        queries = next(s["來源查詢"] for s in report["標的"] if s["代號"] == code)
+        clean = set(queries) == {TD, YF} and all(
+            not any(q[k] for k in ("錯誤", "重複日期", "越界日期")) for q in queries.values()
+        )
+        check(result["通過"] == (replay["通過"] and clean), code + " 雙來源未符合驗收條件")
     passed = all(s["通過"] for s in checks.values())
     check(report["美股交叉驗證結果"] == ("通過" if passed else "未通過"), "美股交叉驗證結果不符")
     print("美股雙來源驗證" + report["美股交叉驗證結果"])
+
+
+def raw_bytes(root, ref):
+    check(len(ref) == 68 and Path(ref).name == ref and ref.endswith(".raw"), "原始檔名稱異常")
+    body = (root / "raw" / ref).read_bytes()
+    check(hashlib.sha256(body).hexdigest() + ".raw" == ref, "原始檔雜湊不符")
+    return body
+
+
+def verify_quality(root, report, data, refs):
+    replay = deepcopy(report)
+    quality_report(replay, data)
+    check(replay == report, "品質分級、使用限制或衝突明細不符")
+    db = sqlite3.connect((root / "quality.sqlite3").resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        records = db.execute(
+            "SELECT conflict_id, code, day, field, status, payload FROM data_conflicts WHERE observed_at=?",
+            (report["執行時間"],),
+        ).fetchall()
+    finally:
+        db.close()
+    expected = {e["衝突編號"]: e for e in report["衝突紀錄"]}
+    check(len(records) == len(expected), "衝突追蹤筆數不符")
+    for key, code, d, field, status, payload in records:
+        e = expected[key]
+        check(
+            json.loads(payload) == e
+            and (code, d, field, status) == (e["代號"], e["交易日期"], e["欄位"], e["處理狀態"]),
+            "衝突追蹤內容不符",
+        )
+        refs.update([e["原始檔一"], e["原始檔二"]])
+    for s in report["標的"]:
+        if s["交易所"] == "TWSE":
+            check(
+                s["預期交易日"]
+                == [r["交易日期"] for r in data["日K"] if r["股票代號"] == s["代號"]],
+                "台股品質評定日期不符",
+            )
+            refs.update(r["原始檔"] for r in s["證交所日K"].values())
+            if s.get("證交所法人"):
+                refs.add(s["證交所法人"]["原始檔"])
+        else:
+            rows = {r["交易日期"]: r for r in data["日K"] if r["股票代號"] == s["代號"]}
+            daily = s["美股交叉驗證"]["逐日"]
+            check(s["預期交易日"] == sorted(daily), "美股品質評定日期不符")
+            for d, r in rows.items():
+                item = daily[d][s["來源"]]
+                check(
+                    r["資料來源"] == s["來源"] and all(r[k] == v for k, v in item.items()),
+                    s["代號"] + " 交叉驗證與選用來源不符",
+                )
 
 
 def verify(root):
@@ -65,7 +123,9 @@ def verify(root):
         len(report["標的"]) == 6 and all(s["指定日"] == TARGET for s in report["標的"]),
         "最新報告須為六檔標的的 2026-12-17 驗收結果",
     )
-    check(report["完整性"] == "預期筆數及指定日資料齊備", "最新報告有待處理項目，請查閱警示及缺漏")
+    if report["完整性"] != "預期筆數及指定日資料齊備":
+        print("最新報告資料不完整，嚴格驗收未通過。請查閱警示及缺漏。")
+        return 2
     refs = {q["原始檔"] for q in report["查詢紀錄"]}
     verify_us(report, refs)
     connection = sqlite3.connect(
@@ -101,10 +161,11 @@ def verify(root):
                     refs.add(row["證交所原始檔"])
     finally:
         connection.close()
+    if "品質規則版本" in report:
+        verify_quality(root, report, data, refs)
     for ref in refs:
-        check(len(ref) == 68 and Path(ref).name == ref and ref.endswith(".raw"), "原始檔名稱異常")
-        digest = hashlib.sha256((root / "raw" / ref).read_bytes()).hexdigest()
-        check(digest + ".raw" == ref, "原始檔雜湊不符")
+        raw_bytes(root, ref)
+    official_ok = True
     for a in ASSETS:
         bars = [r for r in data["日K"] if r["股票代號"] == a.code]
         ds = [r["交易日期"] for r in bars]
@@ -127,10 +188,9 @@ def verify(root):
                 and all(r["合計"] == sum(r[k] for k in NET[:3]) for r in flows),
                 a.code + " 法人不完整",
             )
-            check(
-                bars[-1]["資料驗證狀態"] == flows[-1]["資料驗證狀態"] == "與證交所一致",
-                a.code + " 指定日尚未核對",
-            )
+            if not bars[-1]["資料驗證狀態"] == flows[-1]["資料驗證狀態"] == "與證交所一致":
+                print(a.code + " 指定日證交所核對未通過")
+                official_ok = False
         print(f"{a.code}　{len(ds)} 筆　{bars[-1]['資料來源']}　{bars[-1]['資料驗證狀態']}")
     fx = data["匯率"]
     check(
@@ -141,10 +201,17 @@ def verify(root):
     )
     print(f"央行匯率 250 筆。資料庫、輸出與 {len(refs)} 份原始回應檢查通過。")
 
+    if not official_ok:
+        return 2
+    if "嚴格驗收" in report:
+        print("嚴格驗收" + report["嚴格驗收"] + "。日常批次" + report["日常批次"] + "。")
+        return 0 if report["嚴格驗收"] == "通過" else 2
+    return 0
+
 
 if __name__ == "__main__":
     try:
-        verify(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data"))
+        sys.exit(verify(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data")))
     except Problem as e:
         sys.exit(str(e))
     except (KeyError, ValueError, TypeError, OSError, sqlite3.Error, IndexError):
