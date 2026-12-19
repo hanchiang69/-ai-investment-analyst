@@ -1,6 +1,6 @@
-# AI Investment Analyst v0.2 開發版｜第二階段
+# AI Investment Analyst v0.2 開發版｜第三階段
 
-既有 Windows 環境請直接看 [技術指標與 Windows 驗收](docs/技術指標.md#windows-11-驗收)。正式版保留在 [v0.1.1](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.1.1)。
+既有 Windows 環境請直接看 [技術指標與 Windows 驗收](docs/延伸指標.md#windows-11-驗收)。正式版保留在 [v0.1.1](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.1.1)。
 
 個人用台美股日線、台股法人及美元兌新台幣收盤資料工具。一般模式會擷取、檢核、儲存行情，依用途限制計算並匯出指定日技術指標。無券商連線、下單、選股策略或圖形介面。
 
@@ -78,7 +78,9 @@ notepad .env
 
 ### 指定日技術指標
 
-一般模式新增 MA5／20／60、Wilder RSI14、成交量均線、相對成交量、成交量變化率、有效上漲波段、六個回撤價與止跌狀態。每檔 19 項，輸出到技術指標 CSV、JSON、品質報告及 SQLite indicators 表。原始行情的嚴格驗收、衝突及調整口徑維持原規則。請先查看「使用」與「原因」。空值可能表示資料受限、無適用波段或公式未定義。詳見 [計算、判定與實機驗收](docs/技術指標.md)。
+一般模式提供 MA5／20／60／120／200、EMA12／26、MACD 12／26／9、20 日布林通道、Wilder RSI14、成交量均線、相對成交量、成交量變化率、有效上漲波段、六個回撤價與止跌狀態。每檔 29 項，輸出到技術指標 CSV、JSON、品質報告及 SQLite indicators 表。原始行情的嚴格驗收、衝突及調整口徑維持原規則。請先查看「使用」與「原因」。空值可能表示資料受限、無適用波段或公式未定義。詳見 [核心公式](docs/技術指標.md) 和 [延伸指標與 Windows 驗收](docs/延伸指標.md)。
+
+請沿用同一資料目錄。EMA 與 MACD 按標的及公式版本固定起算日，SQLite 的 ema_anchors 與 ema_windows 保存起點與各批證據。缺乏連續且獲准的歷史就停止相關計算。RSI14 仍從當批最早預期日初始化。調整行情最高 C，未用於指標。
 
 ## 專案結構
 
@@ -98,6 +100,7 @@ AI-Investment-Analyst/
 │  ├─ adjustments.py    公司行動與調整價格
 │  ├─ readiness.py      交易日、預熱及品質檢查
 │  ├─ technical.py      數值公式、波段、回撤及止跌條件
+│  ├─ recursive.py      固定起算、跨批證據與修訂重驗
 │  ├─ indicators.py     依品質與期間核准計算、記錄使用限制
 │  ├─ pipeline.py       增量、備援、交叉核對及統計
 │  ├─ store.py          SQLite 與檢視表
