@@ -1,6 +1,10 @@
 # AI Investment Analyst 開發進度
 
-## 目前保存點｜v0.2 第二階段功能驗收完成
+## v0.2 第三階段 A｜來源評估完成
+
+從昨日保存點 `1794bfe` 續作。已查核 [免費公司行動來源與欄位](docs/API.md#v02-第三階段公司行動來源評估) 及 [六筆實際事件](docs/驗收.md)。TWSE 和 FinMind 數值相符，上游獨立性仍未證實。使用者確認調整行情最高 C 級，延伸指標只用既有核准原值。未改動價格、成交量、衝突與來源規則。後續待辦為核實獨立公告、取位、股本比率及事件版本。
+
+## 歷史保存點｜v0.2 第二階段功能驗收完成
 
 - 分支 `codex/v0.2-technical-indicators`，指標版本 `0.2.0-2`，最新程式 Commit `cb025f9`，最新驗收 Commit `e36f465`。本次進度保存只更新本檔。[分支最新 Commit](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.2-technical-indicators/) 或本機 `git log -1 --oneline` 可取得包含本檔的提交雜湊。main 與正式版 v0.1.1 維持 `f76c03e`。
 - **Windows 11 功能驗收通過，嚴格一致性仍未通過。** 指定日 2026-12-17，資料庫、匯出與 90 份原始回應檢查通過。114 項中允許 73、不適用 27、暫停 13、限制 1。嚴格結束碼 2。未另確認這次 Windows 一般模式結束碼。雲端重跑 121 項測試與相依性檢查通過。

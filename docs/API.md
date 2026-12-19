@@ -48,3 +48,25 @@
 - 依 [FinMind 基本面資料文件](https://finmind.github.io/tutor/TaiwanMarket/Fundamental/) 使用同一個 v4 介面。分割表 TaiwanStockSplitPrice 單次查詢後按代號與日期篩選。除權息計算結果表 TaiwanStockDividendResult 逐檔帶 data_id、start_date 及 end_date。四檔均以匿名請求實測，沿用原額度。未使用付費還原日線。空的除權息清單只表示查無事件，不保證供應商資料完整。
 - 分割讀取 type、before_price、after_price。除權息保留 stock_or_cache_dividend、stock_and_cache_dividend、before_price、after_price、reference_price 和 open_price。因子採用前後價欄位，詳見 [2890 欄位核對](v0.2.md#公司行動與-2890)。
 - 美股重讀 yfinance 保存的 chart 回應 events，股息取 dividends 的 amount，分割取 splits 的 numerator 和 denominator，時間戳轉紐約當地交易日。遇 capitalGains 暫停衍生序列。Twelve Data 維持 adjust=none。美股公司行動只有 Yahoo 一個來源。
+
+## v0.2 第三階段公司行動來源評估
+
+2026-12-19 查閱官方文件並實測匿名介面。歷史核對以 2026-12-17 截止，僅查來源可用性和欄位，未將今天下載的資料加入過去的行情、因子或指標。以下各 TWSE 網頁報表由 [報表索引](https://www.twse.com.tw/zh/report-index.html) 所列頁面核實表單與參數，屬公開網站介面，未見保證的配額或服務等級。後續若接入應與現有查詢共用節流和快取。
+
+|來源與存取方式|實測及欄位|限制與判斷|
+|---|---|---|
+|[TWSE 除權息計算結果表](https://www.twse.com.tw/zh/announcement/ex-right/twt49u.html) `/rwd/zh/exRight/TWT49U`|免金鑰，startDate、endDate 用西元年月日八碼，response=json，歷史自 2003-05-05。代號、民國日期、權息類型、前收、除權息參考價、權值加息值、開盤競價基準、減除股利參考價。實測涵蓋 ETF 0050|不含部分減資併案，無收盤價時可能依法使用替代價格。附加的最近財報日期可能在截止日之後，不得拿來做歷史輸入|
+|[TWSE 事件明細](https://www.twse.com.tw/zh/announcement/ex-right/twt49u-detail.html?2890,20261007) `/rwd/zh/exRight/TWT49UDetail`|免金鑰。由結果表「詳細資料」取得 STK_NO、T1，另帶 response=json。核對代號、每股股息、每千股無償配股、現金增資股數、認購價與每千股原股東認購數|明細需與主表代號、日期一同存證。每千股原股東認購數不能直接當全體現增率。兩張 TWSE 表共用來源|
+|[ETF 恢復買賣參考價](https://www.twse.com.tw/zh/announcement/split/twtcau.html) 和 [分割預告](https://www.twse.com.tw/zh/announcement/split/twtc9u.html)|免金鑰，TWTCAU 以 startDate、endDate 查恢復日、類型、前收與參考價。TWTC9U 預告另有「新單位數／舊單位數」比率|歷史結果表無精確比率欄，個別類型為空。預告表沒有完整歷史查詢。價格取位後不可倒推股數，例如 0053 的比率 8 和前後價格 214.75、26.84|
+|[變更面額恢復買賣參考價](https://www.twse.com.tw/zh/announcement/change/twtb8u.html)|免金鑰，TWTB8U 以日期區間查前收與恢復參考價|面額變更、ETF 分割及現金增資須分開處理，不可視為同一種分割|
+|[TWSE OpenAPI](https://openapi.twse.com.tw/v1/swagger.json) 的 TWT48U_ALL、t187ap45_L|免金鑰。前者是除權息預告，後者是上市公司股利分派決議，分列現金、配股等項目|實測為當期快照。預告不保證最終執行，決議與生效日不同。公告日或出表日期晚於截止者不使用|
+|[FinMind 基本面](https://finmind.github.io/tutor/TaiwanMarket/Fundamental/)|既有匿名資料集 TaiwanStockDividendResult、TaiwanStockSplitPrice。依保存原文逐筆比對|數值相符不足以證明與 TWSE 上游獨立。FinMind 的 after_price 在六筆樣本對應除權息參考價，open_price 對應開盤競價基準，均不能覆寫日 K|
+|[Twelve Data 股息](https://twelvedata.com/docs/fundamentals/dividends)、[分割](https://twelvedata.com/docs/fundamentals/splits)|兩個端點官方均列個人 Grow 起，每檔各 20 點|排除付費路徑，既有 Basic 日 K 設定不變。Yahoo 原文仍為美股唯一已驗證可用的事件介面|
+
+本環境的網路代理阻擋公開資訊觀測站、NVIDIA 投資人關係、Vanguard VOO 及 SEC 官網，未能核實其免費歷史事件覆蓋。此限制不代表外部網站本身需要付費。未申請金鑰、未訂閱、未將未核實的來源加入程式。
+
+### 調整行情授權結論
+
+截至指定日期，四檔台股六筆 FinMind 權息事件與官方主表在日期、代號、類型及五個數值欄位相符。來源獨立性、事件版本、確切股本與取位方式仍需分別核實。維持公司行動單一來源限制及調整價最高 C 級，禁止自動改用調整行情、跨事件縮短初始化期間或按價格因子重算股數。
+
+後續須取得能核實最終執行條件的獨立發行人公告及版本，核對公告可用時間、生效日、股息、配股與認購基數、精確分割比率、價格精度。再按股本調整與含息調整分別核對全鏈，保留雙邊原文和不同版本，逐欄評定最嚴使用限制。股數可比性須獨立驗證。任何解除限制的規則變更需另行確認。
