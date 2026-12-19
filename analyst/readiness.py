@@ -58,13 +58,19 @@ def preflight(s, groups, end, periods, warmup=0, *, recursive=False, adjusted=Fa
     return info | result
 
 
-def attach(s):
+def attach(s, audit=None):
     s["指標前置檢查"] = {
         label: preflight(
             s, [group], s["指定日"], n, warm, recursive=label.startswith(("RSI", "EMA", "MACD"))
         )
         for label, (group, n, warm) in REQUIREMENTS.items()
     }
+
+    if audit:
+        for key, check in audit["前置檢查"].items():
+            gate = s["指標前置檢查"][key]
+            gate.update(check)
+            gate["可查交易日"] = check["檢查日數"]
 
 
 def render(report):
@@ -110,4 +116,20 @@ def render(report):
             for usage in ("允許", "限制", "暫停")
         ]
         lines.append(f"|{s['代號']}|" + "|".join(columns) + "|")
+    if report.get("遞迴驗證"):
+        lines += [
+            "",
+            "## 固定起算與歷史修訂",
+            "",
+            "EMA 與 MACD 只使用獲准的來源原值。種子日、初始值及公式見技術指標明細，逐日異動見品質報告 JSON。",
+            "",
+            "|標的|固定起算日|沿用日數|修訂日數|EMA12|EMA26|MACD|",
+            "|---|---|---:|---:|---|---|---|",
+        ]
+        for code, audit in report["遞迴驗證"].items():
+            checks = audit["前置檢查"]
+            states = "|".join(checks[k]["使用"] for k in ("EMA12", "EMA26", "MACD"))
+            lines.append(
+                f"|{code}|{audit['固定起算日'] or '—'}|{audit['沿用日數']}|{len(audit['修訂'])}|{states}|"
+            )
     return lines

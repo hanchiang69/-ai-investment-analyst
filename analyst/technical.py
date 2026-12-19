@@ -127,3 +127,32 @@ def stabilization(days, closes, lows, highs, wave, levels, momentum_up, volume_u
                 return "確認訊號", details
             return "初步止跌", details
     return "尚未止跌", details
+
+
+def ema_series(values, period):
+    """以首 n 筆算術平均初始化，結果第一筆對應第 n 日。"""
+    if type(period) is not int or period < 1:
+        raise ValueError("EMA 期間必須是正整數")
+    if len(values) < period:
+        return []
+    result = [mean(values[:period])]
+    for value in values[period:]:
+        result.append(result[-1] + (value - result[-1]) * 2 / (period + 1))
+    return result
+
+
+def macd(fast, slow):
+    """EMA12 從第 12 日開始，慢線及 DIF 從第 26 日開始。"""
+    if len(slow) < 9:
+        raise ValueError("MACD 需要至少 34 個收盤價")
+    differences = [x - y for x, y in zip(fast[14:], slow, strict=True)]
+    signal = ema_series(differences, 9)
+    return differences[-1], signal[-1], differences[-1] - signal[-1], signal[0]
+
+
+def bollinger(closes):
+    if len(closes) != 20:
+        raise ValueError("布林通道需要連續 20 個收盤價")
+    middle = mean(closes)
+    width = mean([(v - middle) ** 2 for v in closes]).sqrt() * 2
+    return middle + width, middle, middle - width

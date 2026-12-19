@@ -16,14 +16,14 @@ def needs_review(s):
     return any(item["等級"] >= "C" for item in q["指定日"].values())
 
 
-def quality_report(report, output):
+def quality_report(report, output, *, defer_readiness=False):
     classify(report, output)
     events = report["衝突紀錄"]
     incomplete = any("快取" in w or "本次未" in w for w in report["警示"])
     partial = incomplete
     for s in report["標的"]:
         if "行情基礎版本" in report:
-            readiness.attach(s)
+            readiness.attach(s, report.get("遞迴驗證", {}).get(s["代號"]))
         failed = s["指定日結果"]["收盤價"] is None or any(
             s.get(k)
             for k in (
@@ -79,7 +79,7 @@ def quality_report(report, output):
         )
     )
     lines = render_quality(report, assets)
-    if "行情基礎版本" in report:
+    if "行情基礎版本" in report and not defer_readiness:
         lines += readiness.render(report)
     return lines, partial
 

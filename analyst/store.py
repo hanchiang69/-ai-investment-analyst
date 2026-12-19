@@ -11,6 +11,12 @@ class Store:
         self.revisions = []
         self.db = sqlite3.connect(path)
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS ema_anchors(
+          code TEXT,version TEXT,start TEXT NOT NULL,PRIMARY KEY(code,version));
+        CREATE TABLE IF NOT EXISTS ema_windows(
+          id INTEGER PRIMARY KEY,run TEXT,code TEXT,version TEXT,day TEXT,
+          start TEXT,payload TEXT NOT NULL,checksum TEXT NOT NULL,audit TEXT NOT NULL,
+          UNIQUE(code,version,run));
         CREATE TABLE IF NOT EXISTS indicators(
           run TEXT,code TEXT,day TEXT,name TEXT,payload TEXT NOT NULL,
           PRIMARY KEY(run,code,day,name));
@@ -115,8 +121,32 @@ class Store:
                 ],
             )
 
-    def save_indicators(self, run, rows):
+    def save_indicators(self, run, rows, windows=()):
+        from .recursive import digest
+
         with self.db:
+            for batch, code, version, end, anchor, current, audit in windows:
+                if anchor:
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO ema_anchors VALUES(?,?,?)", (code, version, anchor)
+                    )
+                    if self.db.execute(
+                        "SELECT start FROM ema_anchors WHERE code=? AND version=?", (code, version)
+                    ).fetchone() != (anchor,):
+                        raise sqlite3.IntegrityError("遞迴起算日與既有紀錄不符")
+                self.db.execute(
+                    "INSERT INTO ema_windows(run,code,version,day,start,payload,checksum,audit) VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        batch,
+                        code,
+                        version,
+                        end,
+                        anchor,
+                        json.dumps(current, ensure_ascii=False, allow_nan=False),
+                        digest([current, audit]),
+                        json.dumps(audit, ensure_ascii=False, allow_nan=False),
+                    ),
+                )
             self.db.executemany(
                 "INSERT INTO indicators VALUES(?,?,?,?,?)",
                 [

@@ -223,10 +223,20 @@ def verify_foundation(root, directory, db, report, data, refs):
 
 
 def verify_indicators(directory, db, report, rows):
-    from .indicators import VERSION, calculate
+    from . import recursive
+    from .indicators import LEGACY, VERSION, calculate
 
-    check(report.get("技術指標版本") == VERSION, "技術指標版本不符")
-    expected = calculate(report, rows)
+    version = report.get("技術指標版本")
+    check(version in (VERSION, LEGACY), "技術指標版本不符")
+    contexts = None
+    if version == VERSION:
+        audit, contexts, _ = recursive.prepare(
+            db, report, rows, directory.parent.parent / "raw", replay=True
+        )
+        check(report.get("遞迴驗證") == audit, "固定起算日或遞迴修訂紀錄不符")
+    else:
+        check("遞迴驗證" not in report, "舊版本與遞迴驗證紀錄不符")
+    expected = calculate(report, rows, version=version, contexts=contexts)
     values = json.loads((directory / "技術指標.json").read_bytes())
     check(values == report["技術指標"] == expected, "技術指標與輸入或使用限制不符")
     saved = db.execute(

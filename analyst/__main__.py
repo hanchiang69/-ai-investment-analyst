@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from . import indicators
+from . import indicators, readiness, recursive
 from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
@@ -67,7 +67,12 @@ def write_json(path, value):
 
 
 def export_indicators(folder, report, db, rows):
-    values = indicators.calculate(report, rows)
+    audit, contexts, windows = recursive.prepare(db.db, report, rows, folder.parent.parent / "raw")
+    report["遞迴驗證"] = audit
+    for s in report["標的"]:
+        if "指標前置檢查" in s:
+            readiness.attach(s, audit[s["代號"]])
+    values = indicators.calculate(report, rows, contexts=contexts)
     report["技術指標版本"] = indicators.VERSION
     report["技術指標"] = values
     write_json(folder / "技術指標.json", values)
@@ -76,7 +81,7 @@ def export_indicators(folder, report, db, rows):
         writer.writeheader()
         for item in values:
             writer.writerow(item | {"明細": json.dumps(item["明細"], ensure_ascii=False)})
-    db.save_indicators(report["執行時間"], values)
+    db.save_indicators(report["執行時間"], values, windows)
     return indicators.render(values)
 
 
@@ -164,10 +169,11 @@ def export(folder, pipeline, *, us_only=False):
             "",
             "台股跨月核對證交所日成交表及指定日法人日報。央行使用獨立發布日序列。",
         ]
-    quality_lines, partial = quality_report(report, pipeline.output)
+    quality_lines, partial = quality_report(report, pipeline.output, defer_readiness=True)
     lines += quality_lines
     if "行情基礎版本" in report and not us_only:
-        lines += export_indicators(folder, report, pipeline.db, pipeline.output["日K"])
+        technical_lines = export_indicators(folder, report, pipeline.db, pipeline.output["日K"])
+        lines += readiness.render(report) + technical_lines
     lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
     if checks:
         lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")

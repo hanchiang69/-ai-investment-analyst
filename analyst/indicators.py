@@ -1,14 +1,16 @@
-"""第二階段。每項指標只可使用同一標的、指定日及已核准的來源原值。"""
+"""每項指標只可使用同一標的、指定日及已核准的來源原值。"""
 
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
+from . import recursive
 from . import technical as calc
 from .model import ADJUST
 from .quality import PRICE, VOLUME, evaluate, invalid
 from .readiness import preflight
 
-VERSION = "0.2.0-2"
+LEGACY = "0.2.0-2"
+VERSION = recursive.VERSION
 
 
 def display(value):
@@ -25,8 +27,8 @@ def undefined(gate, reason):
     return gate | {"使用": "不適用", "原因": reason}
 
 
-def snapshot(s, rows):
-    """輸出每個指定日的結果。缺日不壓縮，遞迴值由本批次的首個預期日重建。"""
+def snapshot(s, rows, *, version=VERSION, context=None):
+    """輸出每個指定日的結果。缺日不壓縮，RSI 以本批次起算，EMA 依固定起算日重建。"""
     code, end = s["代號"], s["指定日"]
     source = s.get("來源", "")
     dates = [d for d in s.get("預期交易日", []) if d <= end]
@@ -60,7 +62,7 @@ def snapshot(s, rows):
                 "股票代號": code,
                 "指定日": end,
                 "指標": label,
-                "版本": VERSION,
+                "版本": version,
                 "來源": source,
                 "價格調整方式": ADJUST.get(source, ""),
                 "單位": unit,
@@ -152,11 +154,93 @@ def snapshot(s, rows):
                 detail.update(tests)
                 detail.update(前日RSI=display(previous), 當日RSI=display(rsi))
         emit("止跌訊號", combined, state, details=detail)
+        if version == VERSION:
+            for n in (120, 200):
+                gate, items = window(PRICE, n)
+                emit(
+                    f"MA{n}",
+                    gate,
+                    calc.mean(column(items, "收盤價")) if items else None,
+                    price_unit,
+                )
+            if context is None:
+                # 無資料庫的單一快照純計算。正式匯出與驗收必須使用持久化紀錄。
+                daily = recursive.capture(s, selected, {})
+                context = (
+                    next(iter(daily), None),
+                    daily,
+                    None if daily else "指定日或交易日曆不完整",
+                )
+            emit_recursive(context, end, price_unit, emit)
+            gate, items = window(PRICE, 20)
+            values = calc.bollinger(column(items, "收盤價")) if items else (None,) * 3
+            for side, value in zip(("上軌", "中軌", "下軌"), values, strict=True):
+                emit(
+                    "布林通道20" + side,
+                    gate,
+                    value,
+                    price_unit,
+                    dict(期間=20, 標準差倍數=2, 分母=20),
+                )
     return results
 
 
-def calculate(report, rows):
-    return [v for s in report["標的"] for v in snapshot(s, rows)]
+def emit_recursive(context, end, unit, emit):
+    start, series, _ = context
+    days = list(series)
+    sequences = {}
+    closes = []
+    for n in (12, 26):
+        gate = recursive.authorize(context, end, n)
+        values = []
+        if gate["使用"] == "允許":
+            if not closes:
+                closes = [Decimal(str(item["收盤價"])) for item in series.values()]
+            values = calc.ema_series(closes, n)
+        sequences[n] = values
+        emit(
+            f"EMA{n}",
+            gate,
+            values[-1] if values else None,
+            unit,
+            dict(
+                公式版本=VERSION,
+                固定起算日=start,
+                最低日數=n,
+                種子日=days[n - 1] if len(days) >= n else None,
+                初始值=str(values[0]) if values else None,
+                初始化公式=f"首 {n} 日收盤價算術平均",
+                平滑係數=f"2/{n + 1}",
+            ),
+        )
+    gate = recursive.authorize(context, end, 34)
+    dif, signal, hist, seed = (None,) * 4
+    if gate["使用"] == "允許":
+        dif, signal, hist, seed = calc.macd(sequences[12], sequences[26])
+    details = dict(
+        公式版本=VERSION,
+        固定起算日=start,
+        最低日數=34,
+        參數=[12, 26, 9],
+        首個DIF日期=days[25] if len(days) >= 26 else None,
+        訊號線種子日=days[33] if len(days) >= 34 else None,
+        訊號線初始值=str(seed) if seed is not None else None,
+        初始化公式="EMA12 減 EMA26，首 9 個 DIF 的算術平均初始化訊號線",
+        訊號線平滑係數="2/10",
+        柱狀值公式="DIF 減訊號線",
+    )
+    for name, value in (("MACD快慢線差", dif), ("MACD訊號線", signal), ("MACD柱狀值", hist)):
+        emit(name, gate, value, unit, details)
+
+
+def calculate(report, rows, *, version=VERSION, contexts=None):
+    return [
+        v
+        for s in report["標的"]
+        for v in snapshot(
+            s, rows, version=version, context=contexts[s["代號"]] if contexts is not None else None
+        )
+    ]
 
 
 def render(values):

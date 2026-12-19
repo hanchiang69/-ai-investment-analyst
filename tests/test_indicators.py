@@ -27,9 +27,9 @@ from tests.test_us import DAYS, LAST, NVDA, REF
 BASE = [106] * 20 + [105, 104, 101, 103, 106, 110, 115, 119, 117, 114, 111, 109, 112, 116]
 
 
-def fixture(closes, volumes=None):
+def fixture(closes, volumes=None, *, dates=None):
     n = len(closes)
-    dates = DAYS[-n:]
+    dates = DAYS[-n:] if dates is None else dates
     volumes = volumes if volumes is not None else [100] * n
     rows = [
         dict(
@@ -52,7 +52,7 @@ def fixture(closes, volumes=None):
         來源="FinMind",
         交易所="TWSE",
         預期交易日=dates,
-        指定日=LAST,
+        指定日=dates[-1] if dates else LAST,
         調整行情={"狀態": "限制", "生效日": {}},
         證交所日K={d: dict(r, 資料來源="TWSE") for d, r in zip(dates, rows)},
     )
@@ -331,9 +331,9 @@ class Restrictions(unittest.TestCase):
         s, rows = bounce()
         bad = dict(s, 代號="0050", 預期交易日=[])
         values = calculate({"標的": [bad, s]}, rows)
-        self.assertEqual(len(values), 38)
-        self.assertTrue(all(x["結果"] is None for x in values[:19]))
-        self.assertEqual(values[19:], snapshot(s, rows))
+        self.assertEqual(len(values), 58)
+        self.assertTrue(all(x["結果"] is None for x in values[:29]))
+        self.assertEqual(values[29:], snapshot(s, rows))
 
     def test_recursive_only_old_price_problem(self):
         s, rows = fixture([100 + i % 5 for i in range(80)])
@@ -379,10 +379,14 @@ class Restrictions(unittest.TestCase):
         self.assertEqual(inc[3]["等級"], "A")
 
     def test_single_source_suppressed(self):
-        s, rows = fixture([106] * 30 + BASE)
-        s["證交所日K"] = {}
-        grade(s, rows)
-        self.assertTrue(all(i["結果"] is None and i["等級"] == "C" for i in snapshot(s, rows)))
+        for length in (30, 180):
+            s, rows = fixture([106] * length + BASE)
+            s["證交所日K"] = {}
+            grade(s, rows)
+            for item in snapshot(s, rows):
+                insufficient = length == 30 and item["指標"] in ("MA120", "MA200")
+                self.assertIsNone(item["結果"])
+                self.assertEqual(item["等級"], "D" if insufficient else "C")
 
 
 class Outputs(unittest.TestCase):
@@ -406,8 +410,10 @@ class Outputs(unittest.TestCase):
         csv_file = self.path / "技術指標.csv"
         with csv_file.open(encoding="utf-8-sig", newline="") as f:
             flat = list(csv.DictReader(f))
-        self.assertEqual(len(flat), 19)
-        self.assertEqual(json.loads(flat[-1]["明細"])["初步日"], DAYS[-2])
+        self.assertEqual(len(flat), 29)
+        self.assertEqual(
+            json.loads(next(x for x in flat if x["指標"] == "止跌訊號")["明細"])["初步日"], DAYS[-2]
+        )
         csv_file.write_text(
             csv_file.read_text(encoding="utf-8-sig").replace("確認訊號", "初步止跌"),
             encoding="utf-8-sig",
