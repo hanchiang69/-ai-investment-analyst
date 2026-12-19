@@ -1,6 +1,10 @@
 # AI Investment Analyst 開發進度
 
-## 目前保存點｜v0.2 第三階段 Windows 11 功能驗收通過
+## v0.2.0 發布基準
+
+Windows 受測版 `0ee7e65`、驗收保存點 `05ad266`。發布準備僅更新文件。程式、測試及套件需求與實機受測版相同。合併前 151 項離線測試、相依性、格式、敏感資訊及 239 份保存檔案雜湊檢查通過。詳見 [實機紀錄與限制](docs/驗收.md) 和 [發行頁](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.2.0)。下一階段為自動化實機驗收報告。
+
+## 歷史保存點｜v0.2 第三階段 Windows 11 功能驗收通過
 
 - 分支 `codex/v0.2-technical-indicators`，上次保存點 `1794bfe`，公司行動來源審查 `27ed020`，最新程式 `6d490f5`，實機受測提交 `0ee7e65`，公式 `0.2.0-3`。[最新文件與程式提交](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.2-technical-indicators/)。未合併 PR，未進入 v0.3。
 - MA120、MA200、EMA12、EMA26、MACD 三欄及布林通道三軌已接上 SQLite、CSV、JSON、繁體中文報告。每檔 29 項。EMA 與 MACD 在同一資料庫依標的及公式版本固定首次起算日，使用完整的可驗證歷史，每批重新計算。初始值、公式、來源、事件、修訂及逐日品質證據保留。RSI14 沿用原規則，未改種子。
