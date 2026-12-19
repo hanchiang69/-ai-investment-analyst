@@ -1,6 +1,7 @@
 """命令列入口。"""
 
 import argparse
+import csv
 import json
 import logging
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
+from . import indicators, readiness, recursive
 from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
@@ -17,13 +19,14 @@ from .report import quality_report
 from .sources import Client
 from .store import Store, save_conflicts
 
-HELP = """AI Investment Analyst v0.1　行情擷取與品質檢查
+HELP = """AI Investment Analyst v0.2　行情擷取、品質檢查與指定日技術指標
 
-用法　python -m analyst [--check-us | --diagnose-us] [--date 年-月-日] [--refresh] [--data-dir 資料夾]
+用法　python -m analyst [--check-us | --diagnose-us] [--date 年-月-日] [--refresh | --recheck-month 年-月] [--data-dir 資料夾]
   --check-us   僅重查美股兩個來源並逐日交叉驗證，不變更正式行情庫
   --diagnose-us   離線檢查最近一次一般行情的 Twelve Data 原始回應
   --date       指定各市場當地日期，範例 2026-12-17，預設為各市場最近已收盤日
   --refresh    重查完整歷史區間，預設增量更新
+  --recheck-month   強制重核指定歷史月份及重取該月起的台股日 K
   --data-dir   保存資料、原始回應及報告的資料夾，預設 data
   -h, --help   顯示說明"""
 
@@ -39,11 +42,21 @@ def parse_args(args):
     mode.add_argument("--check-us", action="store_true")
     mode.add_argument("--diagnose-us", action="store_true")
     parser.add_argument("--date")
-    parser.add_argument("--refresh", action="store_true")
+    update = parser.add_mutually_exclusive_group()
+    update.add_argument("--refresh", action="store_true")
+    update.add_argument("--recheck-month")
     parser.add_argument("--data-dir", default="data", type=Path)
     opts = parser.parse_args(args)
     if opts.date is not None:
         opts.date = date.fromisoformat(day(opts.date))
+    if opts.recheck_month is not None:
+        day(opts.recheck_month + "-01")
+        if (
+            opts.check_us
+            or opts.diagnose_us
+            or (opts.date and opts.recheck_month > opts.date.isoformat()[:7])
+        ):
+            raise Problem("重核月份必須在台股驗收期間內，僅限一般模式")
     return opts
 
 
@@ -51,6 +64,25 @@ def write_json(path, value):
     path.write_text(
         json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
     )
+
+
+def export_indicators(folder, report, db, rows):
+    audit, contexts, windows = recursive.prepare(db.db, report, rows, folder.parent.parent / "raw")
+    report["遞迴驗證"] = audit
+    for s in report["標的"]:
+        if "指標前置檢查" in s:
+            readiness.attach(s, audit[s["代號"]])
+    values = indicators.calculate(report, rows, contexts=contexts)
+    report["技術指標版本"] = indicators.VERSION
+    report["技術指標"] = values
+    write_json(folder / "技術指標.json", values)
+    with (folder / "技術指標.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(values[0]))
+        writer.writeheader()
+        for item in values:
+            writer.writerow(item | {"明細": json.dumps(item["明細"], ensure_ascii=False)})
+    db.save_indicators(report["執行時間"], values, windows)
+    return indicators.render(values)
 
 
 def export(folder, pipeline, *, us_only=False):
@@ -61,11 +93,15 @@ def export(folder, pipeline, *, us_only=False):
         write_json(folder / (name + ".json"), rows)
         headers = {
             "日K": ["股票代號", "交易日期", *FIELDS],
+            "調整日K": ["股票代號", "交易日期", "基準日", "價格調整方式"],
+            "公司行動": ["股票代號", "生效日", "類型", "來源"],
             "法人": ["股票代號", "交易日期", *NET],
             "匯率": ["貨幣對", "交易日期", "每美元新台幣"],
         }
-        frame = pd.DataFrame(rows) if rows else pd.DataFrame(columns=headers[name])
+        frame = pd.DataFrame(rows, dtype=object) if rows else pd.DataFrame(columns=headers[name])
         frame.to_csv(folder / (name + ".csv"), index=False, encoding="utf-8-sig")
+    if "行情基礎版本" in report:
+        pipeline.db.save_derived(report["執行時間"], pipeline.output)
     lines = [
         "# 行情資料品質報告",
         "",
@@ -131,10 +167,13 @@ def export(folder, pipeline, *, us_only=False):
             "",
             f"{fx['指定日']}　{label}，共 {fx['筆數']} 筆。",
             "",
-            "台股核對指定月的證交所日成交表及指定日法人日報。央行使用獨立發布日序列。",
+            "台股跨月核對證交所日成交表及指定日法人日報。央行使用獨立發布日序列。",
         ]
-    quality_lines, partial = quality_report(report, pipeline.output)
+    quality_lines, partial = quality_report(report, pipeline.output, defer_readiness=True)
     lines += quality_lines
+    if "行情基礎版本" in report and not us_only:
+        technical_lines = export_indicators(folder, report, pipeline.db, pipeline.output["日K"])
+        lines += readiness.render(report) + technical_lines
     lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
     if checks:
         lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")
@@ -171,7 +210,7 @@ def main(args):
     db = Store(":memory:" if opts.check_us else root / "market.sqlite3")
     client = Client(root / "raw")
     try:
-        pipeline = Pipeline(client, db, now, opts.refresh or opts.check_us)
+        pipeline = Pipeline(client, db, now, opts.refresh or opts.check_us, opts.recheck_month)
         pipeline.run(opts.date, us_only=opts.check_us)
         code = export(folder, pipeline, us_only=opts.check_us)
         save_conflicts(root / "quality.sqlite3", pipeline.report["衝突紀錄"])

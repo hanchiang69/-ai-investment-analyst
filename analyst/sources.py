@@ -41,7 +41,10 @@ class Client:
                 body = body.replace(key.encode(), b"[REDACTED]")
         name = hashlib.sha256(body).hexdigest() + ".raw"
         path = self.directory / name
-        if not path.exists():
+        if path.exists():
+            if path.read_bytes() != body:
+                raise Problem("同名原始檔已損毀，保留舊檔並停止使用該回應")
+        else:
             path.write_bytes(body)
         ref = {"資料擷取時間": utc(), "原始檔": name}
         self.audit.append(dict(ref, 查詢=label, HTTP=response.status_code))
@@ -179,20 +182,7 @@ class Client:
     def twse(self, code, target):
         params = dict(date=target.replace("-", ""), stockNo=code, response="json")
         obj, ref = self.get(f"TWSE {code} {target}", TWSE + "afterTrading/STOCK_DAY", params)
-        if obj["stat"] != "OK" or code not in obj["title"].split():
-            raise Problem("證交所無該月份或標的資料")
-        out = {}
-        for values in obj["data"]:
-            r = dict(zip(obj["fields"], values, strict=True))
-            y, mo, d = map(int, r["日期"].split("/"))
-            ds = date(y + 1911, mo, d).isoformat()
-            if ds in out or ds[:7] != target[:7]:
-                raise Problem("證交所日期重複或月份錯誤")
-            out[ds] = {
-                **prices([r[k] for k in ("開盤價", "最高價", "最低價", "收盤價", "成交股數")]),
-                **ref,
-            }
-        return out
+        return twse_rows(code, target, obj, ref)
 
     def t86(self, target):
         params = dict(date=target.replace("-", ""), selectType="ALLBUT0999", response="json")
@@ -262,3 +252,22 @@ def yahoo_rows(a, result, ref):
         p = prices([q[k][n] for k in keys])
         rows.append((d, p, {**ref, "當日分割": d in split_days} if not a.tw else ref))
     return rows
+
+
+def twse_rows(code, target, obj, ref):
+    if obj["stat"] != "OK" or code not in obj["title"].split():
+        raise Problem("證交所無該月份或標的資料")
+    out = {}
+    for values in obj["data"]:
+        r = dict(zip(obj["fields"], values, strict=True))
+        y, mo, d = map(int, r["日期"].split("/"))
+        ds = date(y + 1911, mo, d).isoformat()
+        if ds in out or ds[:7] != target[:7]:
+            raise Problem("證交所日期重複或月份錯誤")
+        if ds > target:
+            continue
+        out[ds] = {
+            **prices([r[k] for k in ("開盤價", "最高價", "最低價", "收盤價", "成交股數")]),
+            **ref,
+        }
+    return out
