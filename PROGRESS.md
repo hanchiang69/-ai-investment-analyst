@@ -1,5 +1,21 @@
 # AI Investment Analyst 開發進度
 
+## v0.3.0 發布基準｜Windows 11 同批複驗通過
+
+- 分支 `codex/v0.3-acceptance-report`。Windows 11 初驗提交 `c7c19fb`，工具 `0.3.0-dev.1`。181 項測試通過，94 份原始回應及兩庫核對通過。全量及分段 174 項一致，獨立核算 46 項。VOO 成交量仍為 B 級 OPEN，1 項衝突、5 筆歷史觀察，嚴格結果 2。詳見 [Windows 實測與複驗指令](docs/驗收.md)。
+- 初驗報告有 Git 異動警告，後續一般 Git 三項查詢無輸出。雲端 CRLF 副本重現 41 項誤報。修正 [fc6c800](https://github.com/hanchiang69/-ai-investment-analyst/commit/fc6c800) 將驗收器更新至 `0.3.0-dev.2`。保留憑證隔離，僅在 Git 比對內容相同且每個候選檔確認為純換行差異時排除警告。實際程式修改仍會示警。
+- 雲端 192／192 通過，含 11 項新增測試。LF 及 CRLF 兩份專案完整離線重播均通過功能驗收。保留所有行情、品質、公司行動及技術指標規則。未修改原始資料。
+- Windows 11 在 [8c95b5d](https://github.com/hanchiang69/-ai-investment-analyst/commit/8c95b5d) 以相同批次完成複驗。Git 僅有 LF／CRLF 換行差異，無其他異動。192 項測試全數通過，174 項分段重算一致，46 項獨立核算。功能通過，日常須遵守用途限制，嚴格及工具結束碼 2。詳見 [複驗紀錄](docs/驗收.md#windows-11-同批複驗)。
+- 發布版僅將驗收器標示為 `0.3.0` 並更新文件。報告格式 1，依賴、行情與指標公式未更動。Windows 無同日同版前批，選配連網流程僅以模擬測試驗證。後續待查 VOO 成交量統計口徑、公司行動雙來源及調整行情授權。
+
+## v0.3 初版雲端開發紀錄
+
+- 延續本機分支 `codex/v0.3-acceptance-report`。接續時 HEAD 為 `296df4e`，與遠端 main、v0.2.0 標籤相同。PR #2 已合併，正式 Release 已發布。當時遠端尚無同名 v0.3 分支。沿用既有 `verify.py` 證據計數和 `accept_replay.py` 未提交成果。
+- 程式保存點 [09a6cca](https://github.com/hanchiang69/-ai-investment-analyst/commit/09a6cca)，工具 `0.3.0-dev.1`，報告格式 1。[分支提交紀錄](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.3-acceptance-report/) 包含後續文件。未變更相依性、行情來源、品質分級、公司行動、指標公式與授權。
+- 完成單一指令、預設離線、隔離測試、指定批次、唯讀快照、衝突觀察計數、全量與分段重算、獨立參考值、三份繁體中文本機報告。選配連網僅以模擬測試驗證流程。詳見 [使用與開發紀錄](docs/實機驗收報告規劃.md)。
+- 雲端 151 項既有及 30 項新增測試通過。兩批存檔副本的 174 項結果一致，雲端美股缺第二來源，嚴格結果仍為 2。123 份重播輸入及原保存清單 239 份檔案均核對無變動。詳見 [驗收證據](docs/驗收.md)。
+- 未解決事項仍含 VOO 兩來源統計口徑、公司行動雙來源、跨事件調整行情授權與 RSI 種子遷移。調整行情最高 C 級，相關 D 級暫停維持原規則。
+
 ## v0.2.0 發布基準
 
 Windows 受測版 `0ee7e65`、驗收保存點 `05ad266`。發布準備僅更新文件。程式、測試及套件需求與實機受測版相同。合併前 151 項離線測試、相依性、格式、敏感資訊及 239 份保存檔案雜湊檢查通過。詳見 [實機紀錄與限制](docs/驗收.md) 和 [發行頁](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.2.0)。下一階段為自動化實機驗收報告。

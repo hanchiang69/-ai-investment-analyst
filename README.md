@@ -1,4 +1,20 @@
-# AI Investment Analyst v0.2.0
+# AI Investment Analyst v0.3.0
+
+## Windows 11 單一指令離線驗收
+
+已有 [v0.2.0](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.2.0) 的虛擬環境及驗收資料時，先停止行情更新。在專案根目錄用 PowerShell 5.1 執行下列指令即可，無需重新擷取或重新安裝套件。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m analyst.accept --data-dir data\v02-accept --date 2026-12-17
+```
+
+若資料放在別處，請將 `--data-dir` 換成同時包含 `runs`、`raw` 與兩個 SQLite 檔案的資料夾，含空格時加雙引號。預設離線，不讀取 `.env`、不要求金鑰、不呼叫行情 API、不改寫行情庫、不上傳報告。驗收目前限指定日 2026-12-17。
+
+終端會列出 **功能驗收、日常可用性、嚴格資料一致性** 與輸出位置。`data/acceptance-reports/<UTC 識別碼>/` 內有 `驗收摘要.md`、`驗收明細.json`、`驗收紀錄.log`。回報時只需分享摘要。工具結束碼 0 代表功能與嚴格均通過，2 代表嚴格未通過或證據不足，1 代表執行或核對錯誤。舊批次的一般模式結束碼顯示「未記錄」。詳見 [驗收方法和限制](docs/實機驗收報告規劃.md)。
+
+驗收器 `0.3.0` 會在摘要列出 Git 工作目錄狀態。純 LF／CRLF 轉換經內容比對確認後會單獨標示，其他異動保留警告。要複驗上次指定的 Windows 批次，請用 [同批離線指令與實測紀錄](docs/驗收.md#windows-11-同批複驗)。
+
+## v0.2.0 既有功能基準
 
 Windows 11 在 `0ee7e65` 完成指定日 2026-12-17 的功能驗收。151 項測試通過，174 項指標含允許 119、不適用 27、暫停 27、限制 1。一般模式 0，嚴格行情一致性未通過（2）。VOO 2026-10-13 成交量仍為 B 級 OPEN，成交量 MA60 受限。2885、2890 跨除權的相關指標維持 D 級暫停，調整行情最高 C 級。詳見 [驗收證據與發布評估](docs/驗收.md)。
 
@@ -18,7 +34,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m analyst.verify
 ```
 
-第一個測試指令只跑隔離的模擬案例。行情指令需要網路。最後一行離線驗收最近完成的 **2026-12-17** 結果，核對六檔的預期筆數、來源、日期、台股法人合計與指定日證交所狀態、匯率、SQLite、CSV 識別欄位、JSON 與原始檔雜湊。若來源還未發布指定日，驗收會指出報告尚有待處理項目。資料齊備和美股雙來源驗證分開顯示。已完成本次驗收的環境無需重抓行情。未來的 [單一指令實機驗收報告](docs/實機驗收報告規劃.md) 仍在規劃中。
+第一個測試指令只跑隔離的模擬案例。行情指令需要網路。最後一行離線驗收最近完成的 **2026-12-17** 結果，核對六檔的預期筆數、來源、日期、台股法人合計與指定日證交所狀態、匯率、SQLite、CSV 識別欄位、JSON 與原始檔雜湊。若來源還未發布指定日，驗收會指出報告尚有待處理項目。資料齊備和美股雙來源驗證分開顯示。已完成本次驗收的環境無需重抓行情。如需整合測試、重算與報告，請使用頁首的 `analyst.accept`。
 
 ### 免費金鑰
 
@@ -106,7 +122,10 @@ AI-Investment-Analyst/
 │  ├─ indicators.py     依品質與期間核准計算、記錄使用限制
 │  ├─ pipeline.py       增量、備援、交叉核對及統計
 │  ├─ store.py          SQLite 與檢視表
-│  └─ verify.py         本機驗收
+│  ├─ verify.py         既有嚴格驗收
+│  ├─ accept.py         批次選擇、環境與測試、判定
+│  ├─ accept_replay.py  唯讀快照、分段重播及獨立核算
+│  └─ accept_report.py  安全欄位與繁體中文報告
 ├─ tests/               模擬測試，使用暫存目錄和記憶體資料庫
 ├─ docs/                API 比較及實測紀錄
 ├─ requirements.txt
@@ -115,6 +134,7 @@ AI-Investment-Analyst/
 ├─ README.md
 ├─ PROGRESS.md          開發進度與歷史驗收
 └─ data/                首次執行時建立，不進入 Git
+   ├─ acceptance-reports/  本機驗收摘要、明細及日誌
    ├─ quality.sqlite3   跨批次衝突紀錄 data_conflicts
    ├─ market.sqlite3
    ├─ us-checks/        獨立美股驗證輸出
