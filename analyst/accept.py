@@ -1,0 +1,455 @@
+"""單一指令實機驗收。離線讀取現有批次，只有 --fetch 會啟動行情程序。"""
+
+import argparse
+import io
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import accept_replay as replay
+from . import accept_report as output
+from .model import Problem
+from .verify import TARGET, check, verify
+
+VERSION = "0.3.0-dev.1"
+PROJECT = Path(__file__).resolve().parents[1]
+HELP = """單一指令實機驗收（預設離線）
+python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
+  --run 批次目錄名稱    指定舊批次，預設最新，絕不自動退回上一批
+  --fetch              明確連網執行一般增量行情，會更新行情庫，不能和 --run 並用
+  --data-dir 目錄       既有行情目錄，預設 data
+  --date 指定日         嚴格驗收目前只支援 2026-12-17
+結果寫入專案 data/acceptance-reports，0 通過，2 未通過或證據不足，1 執行或核對錯誤。"""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("參數錯誤")
+
+
+def options(args):
+    p = Parser(add_help=False, allow_abbrev=False)
+    p.add_argument("--data-dir", type=Path, default=Path("data"))
+    p.add_argument("--date", default=TARGET)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--fetch", action="store_true")
+    mode.add_argument("--run")
+    opts = p.parse_args(args)
+    if date.fromisoformat(opts.date).isoformat() != opts.date or (
+        opts.run is not None and not replay.RUN.fullmatch(opts.run)
+    ):
+        raise ValueError("日期或批次格式錯誤")
+    return opts
+
+
+def offline_guard(event, args):
+    """只掛載於離線命令列及隔離測試程序。"""
+    if event in ("socket.connect", "socket.getaddrinfo", "socket.sendto"):
+        raise PermissionError("離線驗收禁止連線")
+    if event == "open" and args and isinstance(args[0], (str, bytes)):
+        if Path(os.fsdecode(args[0])).name.lower().startswith(".env"):
+            raise PermissionError("離線驗收禁止開啟設定檔")
+
+
+def environment():
+    allowed = (
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "USERPROFILE",
+        "HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PATHEXT",
+        "SYSTEMDRIVE",
+        "PROGRAMDATA",
+        "LANG",
+        "LC_ALL",
+    )
+    return {k: os.environ[k] for k in allowed if k in os.environ} | {
+        "PIP_NO_INDEX": "1",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+
+
+def command(args, *, timeout=120, cwd=PROJECT, capture=False, online=False):
+    return subprocess.run(
+        args,
+        timeout=timeout,
+        cwd=cwd,
+        env=None if online else environment(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def version():
+    info = {
+        "系統": {"win32": "Windows", "linux": "Linux", "darwin": "macOS"}.get(sys.platform, "其他"),
+        "Python": ".".join(map(str, sys.version_info[:3])),
+        "Commit": None,
+        "未提交異動": None,
+    }
+    if sys.platform == "win32":
+        info["系統"] = "Windows 11" if sys.getwindowsversion().build >= 22000 else "Windows"
+    try:
+
+        def git(*args):
+            result = command(["git", "-c", "core.fsmonitor=false", *args], capture=True, timeout=10)
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        if git("rev-parse", "--show-prefix") == b"":
+            sha = git("rev-parse", "HEAD")
+            if sha and re.fullmatch(rb"[a-f0-9]{40,64}", sha):
+                info["Commit"] = sha.decode()
+                state = git("status", "--porcelain", "--untracked-files=normal")
+                if state is not None:
+                    info["未提交異動"] = bool(state)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return info
+
+
+def test_worker():
+    """由隔離子程序回傳固定欄位，避免測試警示或 traceback 進入報告。"""
+    sys.addaudithook(offline_guard)
+    logging.disable(logging.CRITICAL)
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        suite = unittest.defaultTestLoader.discover(
+            str(PROJECT / "tests"), top_level_dir=str(PROJECT)
+        )
+        result = unittest.TestResult()
+        suite.run(result)
+    failed = len(result.failures) + len(result.unexpectedSuccesses)
+    errors = len(result.errors)
+    skipped = len(result.skipped) + len(result.expectedFailures)
+    cases = []
+    for case, _ in result.failures + result.errors + result.skipped + result.expectedFailures:
+        name = case.id()
+        cases.append(
+            name if re.fullmatch(r"tests\.test_\w+\.\w+\.test_\w+", name) else "無法辨識的測試"
+        )
+    data = dict(
+        總數=result.testsRun,
+        失敗=failed,
+        錯誤=errors,
+        跳過=skipped,
+        通過=max(0, result.testsRun - failed - errors - skipped),
+        待查案例=cases,
+    )
+    print(json.dumps(data, ensure_ascii=True))
+    return 0 if result.wasSuccessful() and result.testsRun else 1
+
+
+def preflight(r):
+    codes = r["結束碼"]
+    python = [sys.executable, "-I", "-B", "-X", "utf8"]
+    with step(r, "套件相依性"):
+        result = command(
+            python
+            + ["-m", "pip", "--isolated", "--disable-pip-version-check", "--no-cache-dir", "check"]
+        )
+        codes["相依性"] = result.returncode
+        check(result.returncode == 0, "相依性異常")
+    with step(r, "隔離測試"):
+        worker = "import sys;sys.path.insert(0,sys.argv[1]);from analyst.accept import test_worker;sys.exit(test_worker())"
+        result = command(python + ["-c", worker, str(PROJECT)], capture=True, timeout=600)
+        codes["測試"] = result.returncode
+        stats = json.loads(result.stdout)
+        counts = ("通過", "失敗", "錯誤", "跳過")
+        check(
+            all(type(stats[k]) is int and stats[k] >= 0 for k in (*counts, "總數"))
+            and all(
+                isinstance(t, str)
+                and (t == "無法辨識的測試" or re.fullmatch(r"tests\.test_\w+\.\w+\.test_\w+", t))
+                for t in stats["待查案例"]
+            ),
+            "測試摘要異常",
+        )
+        r["測試"] = {k: stats[k] for k in (*counts, "總數", "待查案例")}
+        check(
+            result.returncode == 0
+            and stats["總數"] > 0
+            and sum(stats[k] for k in counts) == stats["總數"]
+            and not stats["失敗"]
+            and not stats["錯誤"],
+            "測試失敗",
+        )
+        if stats["跳過"]:
+            raise replay.Missing("測試未全部執行")
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+@contextmanager
+def step(r, label):
+    started = time.monotonic()
+    item = dict(步驟=label, 開始=now().isoformat(), 狀態="未通過")
+    r["檢查"].append(item)
+    try:
+        yield item
+    except replay.Missing:
+        item["狀態"] = "證據不足"
+        raise
+    else:
+        if item["狀態"] == "未通過":
+            item["狀態"] = "通過"
+    finally:
+        item.update(結束=now().isoformat(), 秒數=round(time.monotonic() - started, 3))
+
+
+def choose(opts, r, root):
+    if opts.date != TARGET:
+        raise replay.Missing("指定日期尚未支援嚴格驗收")
+    before = replay.runs(root)
+    if opts.fetch:
+        with step(r, "連網增量行情") as status:
+            result = command(
+                [
+                    sys.executable,
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "analyst",
+                    "--date",
+                    TARGET,
+                    "--data-dir",
+                    str(root),
+                ],
+                online=True,
+                timeout=3600,
+            )
+            r["結束碼"]["一般模式"] = result.returncode
+            check(result.returncode in (0, 2), "行情執行失敗")
+            created = set(replay.runs(root)) - set(before)
+            check(len(created) == 1, "無法確認新批次")
+            if result.returncode == 2:
+                status["狀態"] = "行情有待處理項目"
+            r["行情產生Commit"] = r["環境"]["Commit"]
+            return created.pop()
+    if not before or (opts.run and opts.run not in before):
+        raise replay.Missing("找不到要驗收的批次，未呼叫行情來源")
+    return opts.run or before[-1]
+
+
+def audit_database(db, report, proof):
+    run = report["執行時間"]
+    selected = db.execute(
+        """SELECT a.code,a.start,w.start FROM ema_anchors a
+        JOIN ema_windows w USING(code,version) WHERE w.run=? AND w.version=? ORDER BY a.code""",
+        (run, report["技術指標版本"]),
+    ).fetchall()
+    check({x[0] for x in selected} == replay.SYMBOLS.keys(), "起算紀錄不完整")
+    anchors = {}
+    for code, start, recorded in selected:
+        audit = report["遞迴驗證"][code]
+        check(start == recorded == audit["固定起算日"], "起算日不符")
+        anchors[code] = dict(
+            固定起算日=output.day(start),
+            沿用日數=output.number(audit["沿用日數"]),
+            修訂日數=len(audit["修訂"]),
+            修訂日=[output.day(v["日期"]) for v in audit["修訂"]],
+        )
+    return dict(行情庫完整性="通過", 品質庫完整性="通過", 起算紀錄=anchors, **proof)
+
+
+def inspect(opts, r, temp):
+    root = opts.data_dir.resolve()
+    with step(r, "批次選擇"):
+        batch = choose(opts, r, root)
+        r["批次"] = batch
+    folder = temp / "runs" / batch
+    with step(r, "鎖定批次及兩庫唯讀快照"):
+        report, hashes = replay.snapshot(root, batch, temp)
+        r["來源版本"] = {k: report[k] for k in ("品質規則版本", "技術指標版本", "行情基礎版本")}
+        r["輸出摘要"] = {p.name: h for p, h in hashes.items() if p.name in replay.FILES}
+        r["行情"] = output.market(report)
+    with step(r, "嚴格行情與原始證據核對") as status:
+        proof = {}
+        try:
+            with redirect_stdout(io.StringIO()):
+                strict = verify(temp, evidence=proof)
+        except Problem as exc:
+            if (
+                opts.run
+                and batch != replay.runs(root)[-1]
+                and ("與資料庫不一致" in str(exc) or "月表與 SQLite 不符" in str(exc))
+            ):
+                raise replay.Missing("舊批次無法與現存快照核對，未改驗其他批次") from None
+            raise
+        r["結束碼"]["嚴格驗收"] = strict
+        if not proof:
+            r["嚴格資料一致性"] = "未通過"
+            raise replay.Missing("行情完整性不足，嚴格驗收提前結束")
+        status["狀態"] = "嚴格未通過" if strict else "通過"
+    with step(r, "逐欄輸出、固定起點與衝突帳本"):
+        check(
+            all(
+                s["日期順序正常"] and s["市場時段"] in ("已收盤", "盤後")
+                for s in r["行情"]["標的"].values()
+            ),
+            "交易日或時段異常",
+        )
+        rows = replay.read_rows(folder, "日K")
+        flows = replay.read_rows(folder, "法人")
+        fx = replay.read_rows(folder, "匯率")
+        check(len(rows) == r["行情"]["日K"] and len(fx) == r["行情"]["央行匯率"], "資料總數不符")
+        check(
+            len(flows) == sum(s["法人筆數"] or 0 for s in r["行情"]["標的"].values()),
+            "法人筆數不符",
+        )
+        check(
+            all(
+                r["行情"]["標的"][s["代號"]]["實際"] == len(s["預期交易日"]) == s["預期筆數"]
+                for s in report["標的"]
+            ),
+            "日數不符",
+        )
+        with closing(replay.read_db(temp / "quality.sqlite3")) as db:
+            conflicts = output.ledger(db, report)
+        with closing(replay.read_db(temp / "market.sqlite3")) as db:
+            evidence = audit_database(db, report, proof)
+        technical = output.technical(report)
+        check(
+            "\n".join(replay.indicators.render(report["技術指標"])).strip()
+            in (folder / "品質報告.md").read_text(encoding="utf-8-sig"),
+            "摘要指標不符",
+        )
+        r.update(資料庫=evidence, 技術指標=technical, 衝突追蹤=conflicts)
+    with step(r, "全量、分段重播及延伸指標獨立核算"):
+        with closing(replay.read_db(temp / "market.sqlite3")) as db:
+            r["跨批對照"] = replay.previous(db, root, report, rows, temp)
+            r["計算一致性"] = replay.compare(db, report, rows, temp)
+    with step(r, "原始資料未變更"):
+        replay.unchanged(hashes)
+        if not opts.run:
+            check(replay.runs(root)[-1] == batch, "驗收中出現其他批次")
+    r["日常可用性"] = output.choice(report["日常批次"], output.DAILY)
+    r["嚴格資料一致性"] = "通過" if strict == 0 else "未通過"
+    if not opts.fetch:
+        r["說明"].append("離線批次的一般模式結束碼及產生時的 Git 版本未記錄，未從日常狀態推算。")
+    if not r["環境"]["Commit"] or r["環境"]["未提交異動"] is None:
+        raise replay.Missing("無法確認驗收工具的 Git 版本或工作目錄狀態")
+    if not r["計算一致性"]["獨立核算項目"]:
+        raise replay.Missing("沒有獲准的延伸指標可供獨立數值核算")
+    if r["環境"]["未提交異動"]:
+        r["說明"].append("驗收時工作目錄有未提交異動。")
+    if strict:
+        r["說明"].append("嚴格一致性未通過，請依來源、衝突和各項指標使用限制判讀。")
+
+
+def execute(opts):
+    r = {
+        "工具版本": VERSION,
+        "報告格式": 1,
+        "模式": "連網增量" if opts.fetch else "離線",
+        "指定日": opts.date,
+        "批次": None,
+        "開始": now().isoformat(),
+        "環境": version(),
+        "行情產生Commit": None,
+        "功能驗收": "證據不足",
+        "日常可用性": "證據不足",
+        "嚴格資料一致性": "證據不足",
+        "結束碼": dict(相依性=None, 測試=None, 一般模式=None, 嚴格驗收=None),
+        "說明": [],
+        "檢查": [],
+    }
+    try:
+        preflight(r)
+        with tempfile.TemporaryDirectory() as tmp:
+            inspect(opts, r, Path(tmp).resolve())
+        r["功能驗收"] = "通過"
+        code = r["結束碼"]["嚴格驗收"]
+    except replay.Missing as error:
+        r["說明"].append(str(error))
+        code = 2
+    except Exception as error:
+        failure = next((s for s in reversed(r["檢查"]) if s["狀態"] == "未通過"), None)
+        stage = failure["步驟"] if failure else "報告建立"
+        if stage == "嚴格行情與原始證據核對":
+            r["結束碼"]["嚴格驗收"] = 1
+        safe_codes = (
+            "CSV",
+            "SQLite",
+            "交易日",
+            "原始檔",
+            "雜湊",
+            "批次時間",
+            "模擬來源",
+            "指定日",
+            "衝突",
+            "種子",
+            "起算",
+            "前後段",
+            "獨立數值",
+            "增量",
+            "指標",
+            "版本",
+            "資料庫",
+            "實際行情",
+        )
+        category = (
+            next((c for c in safe_codes if c in str(error)), None)
+            if isinstance(error, Problem)
+            else None
+        )
+        if isinstance(error, FileNotFoundError):
+            category = "缺少必要檔案"
+        if isinstance(error, subprocess.TimeoutExpired):
+            category = "執行逾時"
+        r["說明"].append(stage + "失敗，請檢查" + (category or "相依性、檔案及批次是否完整") + "。")
+        r["功能驗收"] = "未通過"
+        code = 1
+    r["結束"] = now().isoformat()
+    r["結束碼"]["驗收工具"] = code
+    return r
+
+
+def main(args):
+    if args in (["-h"], ["--help"]):
+        print(HELP)
+        return 0
+    try:
+        opts = options(args)
+    except ValueError:
+        print("參數錯誤，請執行 python -m analyst.accept --help")
+        return 1
+    try:
+        run = now().strftime(replay.RUN_FMT)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            r = execute(opts)
+            md = output.write_report(PROJECT / "data" / "acceptance-reports", run, r)
+        print(md)
+        print("驗收報告目錄　data/acceptance-reports/" + run)
+        return r["結束碼"]["驗收工具"]
+    except Exception:
+        print("未能安全建立報告，請檢查輸出目錄權限及資料格式。")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.addaudithook(offline_guard)
+    sys.exit(main(sys.argv[1:]))

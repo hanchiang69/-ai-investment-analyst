@@ -262,7 +262,7 @@ def verify_indicators(directory, db, report, rows):
     print(f"技術指標 {len(values)} 項重算及輸出檢查通過（含受限及不適用項目）。")
 
 
-def verify(root):
+def verify(root, *, evidence=None):
     runs = sorted((root / "runs").glob("*/品質報告.json"))
     check(runs, "找不到品質報告，請先執行指定日查詢")
     directory = runs[-1].parent
@@ -362,6 +362,9 @@ def verify(root):
     )
     print(f"央行匯率 250 筆。資料庫、輸出與 {len(refs)} 份原始回應檢查通過。")
 
+    if evidence is not None:
+        # 只有走完所有核對，才交付證據。提早返回的 2 不能視為完整驗收。
+        evidence.update(原始回應=len(refs), 指定日官方核對=official_ok)
     if not official_ok:
         return 2
     if "嚴格驗收" in report:
