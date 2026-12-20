@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.3.0-dev.1"
+VERSION = "0.3.0-dev.2"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -85,6 +85,8 @@ def environment():
         "GIT_OPTIONAL_LOCKS": "0",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
         "GIT_CONFIG_GLOBAL": os.devnull,
     }
 
@@ -102,28 +104,74 @@ def command(args, *, timeout=120, cwd=PROJECT, capture=False, online=False):
     )
 
 
+def git_state(git):
+    """只排除 Git 能正規化、且整份文字檔由 LF 轉為 CRLF 的未暫存差異。"""
+    status = ("status", "--porcelain=v1", "-z", "--untracked-files=normal")
+    raw = git(*status)
+    if raw is None:
+        return None, False
+    if not raw:
+        return False, False
+    # 保留狀態碼前導空格。暫存、未追蹤、刪除、重新命名或衝突一律算異動。
+    records = raw.removesuffix(b"\0").split(b"\0")
+    if not raw.endswith(b"\0") or not all(r.startswith(b" M ") for r in records):
+        return True, False
+    # 檔案長度改變時，status 可能僅依索引判為修改。要求 Git 實際比較內容，
+    # 保留縮排、行末空白、最後一個換行及檔案模式，不刷新使用者的索引。
+    normalized = git(
+        "-c",
+        "core.autocrlf=true",
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--stat",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--",
+    )
+    if normalized is None:
+        return None, False
+    if normalized:
+        return True, False
+    # Git 的自動轉換也可能接受混合換行。再檢查每個候選檔的索引與工作樹格式。
+    names = {r[3:] for r in records}
+    eol = git("--literal-pathspecs", "ls-files", "--eol", "-z", "--", *map(os.fsdecode, names))
+    if eol is None:
+        return None, False
+    matched = set()
+    for row in eol.removesuffix(b"\0").split(b"\0"):
+        fields, _, path = row.partition(b"\t")
+        if fields.split()[:2] == [b"i/lf", b"w/crlf"]:
+            matched.add(path)
+    if matched != names:
+        return True, False
+    return False, True
+
+
 def version():
     info = {
         "系統": {"win32": "Windows", "linux": "Linux", "darwin": "macOS"}.get(sys.platform, "其他"),
         "Python": ".".join(map(str, sys.version_info[:3])),
         "Commit": None,
         "未提交異動": None,
+        "僅換行差異": False,
     }
     if sys.platform == "win32":
         info["系統"] = "Windows 11" if sys.getwindowsversion().build >= 22000 else "Windows"
     try:
 
         def git(*args):
-            result = command(["git", "-c", "core.fsmonitor=false", *args], capture=True, timeout=10)
-            return result.stdout.strip() if result.returncode == 0 else None
+            result = command(
+                ["git", "-c", "core.fsmonitor=false", *args], cwd=PROJECT, capture=True, timeout=10
+            )
+            return result.stdout.rstrip(b"\r\n") if result.returncode == 0 else None
 
         if git("rev-parse", "--show-prefix") == b"":
             sha = git("rev-parse", "HEAD")
             if sha and re.fullmatch(rb"[a-f0-9]{40,64}", sha):
                 info["Commit"] = sha.decode()
-                state = git("status", "--porcelain", "--untracked-files=normal")
-                if state is not None:
-                    info["未提交異動"] = bool(state)
+                info["未提交異動"], info["僅換行差異"] = git_state(git)
     except (OSError, subprocess.TimeoutExpired):
         pass
     return info

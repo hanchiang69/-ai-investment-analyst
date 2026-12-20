@@ -4,6 +4,7 @@ import io
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -23,6 +24,93 @@ from tests.test_indicators import fixture
 EARLY = "20261218T110000_000000Z"
 LATEST = "20261218T120000_000000Z"
 ENV = {"Commit": "a" * 40, "未提交異動": False, "系統": "Windows 11", "Python": "3.12.10"}
+
+
+@unittest.skipUnless(shutil.which("git"), "需本機 Git")
+class GitWorktree(unittest.TestCase):
+    """建立獨立 Git 索引，不接觸使用者設定、遠端或實際專案檔案。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="換行 測試 ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.git("init", "-q", "--template=")
+        self.git("config", "core.autocrlf", "false")
+        self.file = self.root / "行情 [1].py"
+        self.other = self.root / "other.py"
+        self.lf = b"def answer():\n    return 42\n"
+        self.crlf = self.lf.replace(b"\n", b"\r\n")
+        for f in (self.file, self.other):
+            f.write_bytes(self.lf)
+        self.git("add", "--all")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base")
+        self.file.write_bytes(self.crlf)
+
+    def git(self, *args):
+        result = accept.command(["git", *args], cwd=self.root, capture=True)
+        self.assertEqual(result.returncode, 0)
+        return result.stdout
+
+    def check_state(self, dirty, only_eol=False):
+        with patch.object(accept, "PROJECT", self.root):
+            env = accept.version()
+        self.assertIsNotNone(env["Commit"])
+        self.assertIs(env["未提交異動"], dirty)
+        self.assertIs(env["僅換行差異"], only_eol)
+
+    def test_lf_clean(self):
+        self.file.write_bytes(self.lf)
+        self.check_state(False)
+
+    def test_crlf_text_only_and_no_git_writes(self):
+        self.other.write_bytes(self.crlf)
+        self.assertTrue(self.git("status", "--porcelain"))
+        paths = [self.root / ".git" / name for name in ("index", "config")]
+        before = [f.read_bytes() for f in paths]
+        self.check_state(False, True)
+        self.assertEqual([f.read_bytes() for f in paths], before)
+        self.assertEqual(self.file.read_bytes(), self.crlf)
+
+    def test_code_change_in_crlf(self):
+        self.file.write_bytes(self.crlf.replace(b"42", b"43"))
+        self.check_state(True)
+
+    def test_whitespace_or_no_final_newline(self):
+        for data in (
+            self.crlf.replace(b"    ", b"\t"),
+            self.crlf.replace(b"42", b"42 "),
+            self.crlf.rstrip(),
+            self.crlf + b"\r\n",
+        ):
+            self.file.write_bytes(data)
+            self.check_state(True)
+
+    def test_mixed_newlines(self):
+        self.file.write_bytes(self.lf.replace(b"\n", b"\r\n", 1))
+        self.check_state(True)
+
+    def test_staged_change_even_if_worktree_restored(self):
+        self.other.write_bytes(b"changed\n")
+        self.git("add", "other.py")
+        self.other.write_bytes(self.lf)
+        self.check_state(True)
+
+    def test_untracked_file(self):
+        (self.root / "new.py").write_bytes(self.lf)
+        self.check_state(True)
+
+    def test_deleted_file(self):
+        self.other.unlink()
+        self.check_state(True)
+
+    def test_binary_change(self):
+        self.other.write_bytes(b"\x00A\n")
+        self.git("add", "other.py")
+        self.git(
+            "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "binary"
+        )
+        self.other.write_bytes(b"\x00A\r\n")
+        self.check_state(True)
 
 
 class Local(unittest.TestCase):
@@ -148,6 +236,25 @@ class Local(unittest.TestCase):
                 self.assertRaises(Problem if not skip else replay.Missing),
             ):
                 accept.preflight(self.r)
+
+    def test_git_status_failure_never_clean(self):
+        for responses in ([None], [b" M a\0", None], [b" M a\0", b"", None]):
+            self.assertEqual(accept.git_state(Mock(side_effect=responses)), (None, False))
+
+    def test_git_summary(self):
+        with (
+            patch.object(accept, "version", return_value=ENV.copy()),
+            patch.object(accept, "preflight"),
+        ):
+            r = accept.execute(self.opts)
+        for dirty, eol, label in (
+            (False, False, "乾淨"),
+            (False, True, "僅 LF／CRLF 換行差異"),
+            (True, False, "有未提交異動"),
+            (None, False, "無法確認"),
+        ):
+            r["環境"].update(未提交異動=dirty, 僅換行差異=eol)
+            self.assertIn("Git 工作目錄　" + label, reports.summary(r))
 
     def test_no_git(self):
         with patch.object(accept, "command", side_effect=FileNotFoundError):

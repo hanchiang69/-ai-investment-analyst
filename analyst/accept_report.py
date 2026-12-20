@@ -240,12 +240,16 @@ def technical(report):
 def summary(r):
     c = r["結束碼"]
     env = r["環境"]
+    state = {None: "無法確認", True: "有未提交異動", False: "乾淨"}[env["未提交異動"]]
+    if env.get("僅換行差異") and env["未提交異動"] is False:
+        state = "僅 LF／CRLF 換行差異，無其他異動"
     lines = [
         "# AI Investment Analyst 實機驗收摘要",
         "",
         f"指定日 {r['指定日']}　批次 {r['批次'] or '未鎖定'}　{r['模式']}",
         f"驗收工具 {r['工具版本']}　Git {env['Commit'] or '未知'}　{env['系統']}　Python {env['Python']}",
         "",
+        f"Git 工作目錄　{state}",
         f"功能驗收　{r['功能驗收']}",
         f"日常可用性　{r['日常可用性']}",
         f"嚴格資料一致性　{r['嚴格資料一致性']}",
