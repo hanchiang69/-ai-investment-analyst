@@ -4,7 +4,9 @@
 
 從 [v0.3.0](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.3.0) 續作。已支援手動或 CSV 建立期初庫存、成本狀態、完整修正版、稽核、備份、還原及遷移。交易、估值及投資績效尚未開放。詳見 [四階段規格與計算公式](docs/v0.4.md) 和 [私人帳本操作手冊](docs/v0.4.md#第一階段操作手冊)。
 
-第一階段驗收無需輸入持股，以下命令核對上次 Windows 行情批次及虛構帳本測試。
+[Windows 離線功能驗收](docs/驗收.md#windows-11-離線功能驗收) 已通過 230 項測試，包含 38 項虛構持股案例。真實持股尚未初始化，私人帳本實機驗收仍待完成。下次請依 [本機初始化與核對](docs/v0.4.md#本機初始化與核對) 操作。
+
+以下命令只重驗既有行情批次與隔離測試，無需輸入持股。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m analyst.accept --data-dir data\v02-accept --date 2026-12-17 --run 20261219T141036_627395Z
