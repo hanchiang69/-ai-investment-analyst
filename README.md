@@ -1,4 +1,16 @@
-# AI Investment Analyst v0.3.0
+# AI Investment Analyst v0.4.0 開發版
+
+## 第一階段　獨立持股帳本
+
+從 [v0.3.0](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.3.0) 續作。已支援手動或 CSV 建立期初庫存、成本狀態、完整修正版、稽核、備份、還原及遷移。交易、估值及投資績效尚未開放。詳見 [四階段規格與計算公式](docs/v0.4.md) 和 [私人帳本操作手冊](docs/v0.4.md#第一階段操作手冊)。
+
+第一階段驗收無需輸入持股，以下命令核對上次 Windows 行情批次及虛構帳本測試。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m analyst.accept --data-dir data\v02-accept --date 2026-12-17 --run 20261219T141036_627395Z
+```
+
+手動建檔時請在私人環境執行 `.\.venv\Scripts\python.exe -X utf8 -m analyst.portfolio init --real`，依提示貼上完整清單。模擬操作另選 `--simulation`。私人資料位於對應的 `data/portfolio/` 子目錄，不加入 Git。資料庫與備份未加密，請勿上傳。
 
 ## Windows 11 單一指令離線驗收
 
@@ -12,7 +24,7 @@
 
 終端會列出 **功能驗收、日常可用性、嚴格資料一致性** 與輸出位置。`data/acceptance-reports/<UTC 識別碼>/` 內有 `驗收摘要.md`、`驗收明細.json`、`驗收紀錄.log`。回報時只需分享摘要。工具結束碼 0 代表功能與嚴格均通過，2 代表嚴格未通過或證據不足，1 代表執行或核對錯誤。舊批次的一般模式結束碼顯示「未記錄」。詳見 [驗收方法和限制](docs/實機驗收報告規劃.md)。
 
-驗收器 `0.3.0` 會在摘要列出 Git 工作目錄狀態。純 LF／CRLF 轉換經內容比對確認後會單獨標示，其他異動保留警告。要複驗上次指定的 Windows 批次，請用 [同批離線指令與實測紀錄](docs/驗收.md#windows-11-同批複驗)。
+驗收器自 `0.3.0` 起會在摘要列出 Git 工作目錄狀態。純 LF／CRLF 轉換經內容比對確認後會單獨標示，其他異動保留警告。要複驗上次指定的 Windows 批次，請用 [同批離線指令與實測紀錄](docs/驗收.md#windows-11-同批複驗)。
 
 ## v0.2.0 既有功能基準
 
@@ -106,6 +118,7 @@ notepad .env
 AI-Investment-Analyst/
 ├─ analyst/
 │  ├─ __main__.py       命令列、日誌與匯出
+│  ├─ portfolio/        私人持股資料庫、版本遷移及期初操作
 │  ├─ model.py          標的、時區、日曆及檢核
 │  ├─ sources.py        資料來源、重試、原始回應
 │  ├─ twelve.py         Twelve Data 格式與欄位檢查
@@ -135,6 +148,7 @@ AI-Investment-Analyst/
 ├─ PROGRESS.md          開發進度與歷史驗收
 └─ data/                首次執行時建立，不進入 Git
    ├─ acceptance-reports/  本機驗收摘要、明細及日誌
+   ├─ portfolio/        真實與模擬帳本及各自的備份
    ├─ quality.sqlite3   跨批次衝突紀錄 data_conflicts
    ├─ market.sqlite3
    ├─ us-checks/        獨立美股驗證輸出
