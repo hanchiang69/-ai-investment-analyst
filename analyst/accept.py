@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.3.0-dev.2"
+VERSION = "0.3.0"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
