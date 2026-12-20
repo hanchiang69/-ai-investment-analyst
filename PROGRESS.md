@@ -1,5 +1,14 @@
 # AI Investment Analyst 開發進度
 
+## v0.3 實機驗收報告｜雲端通過，等待 Windows 11
+
+- 延續本機分支 `codex/v0.3-acceptance-report`。接續時 HEAD 為 `296df4e`，與遠端 main、v0.2.0 標籤相同。PR #2 已合併，正式 Release 已發布。當時遠端尚無同名 v0.3 分支。沿用既有 `verify.py` 證據計數和 `accept_replay.py` 未提交成果。
+- 程式保存點 [09a6cca](https://github.com/hanchiang69/-ai-investment-analyst/commit/09a6cca)，工具 `0.3.0-dev.1`，報告格式 1。[分支提交紀錄](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.3-acceptance-report/) 包含後續文件。未變更相依性、行情來源、品質分級、公司行動、指標公式與授權。
+- 完成單一指令、預設離線、隔離測試、指定批次、唯讀快照、衝突觀察計數、全量與分段重算、獨立參考值、三份繁體中文本機報告。選配連網僅以模擬測試驗證流程。詳見 [使用與開發紀錄](docs/實機驗收報告規劃.md)。
+- 雲端 151 項既有及 30 項新增測試通過。兩批存檔副本的 174 項結果一致，雲端美股缺第二來源，嚴格結果仍為 2。123 份重播輸入及原保存清單 239 份檔案均核對無變動。詳見 [驗收證據](docs/驗收.md)。
+- **下次開始**　等待 Windows 11 PowerShell 5.1 使用原 `data\v02-accept` 離線產生摘要。查核實際 Git 提交、三項結論、全量與增量、起算日及 VOO 既有 B 級 OPEN。若有差異，先查批次與證據。待使用者核准才進入合併與發布審查。
+- 未解決事項仍含 VOO 兩來源統計口徑、公司行動雙來源、跨事件調整行情授權與 RSI 種子遷移。調整行情最高 C 級，相關 D 級暫停維持原規則。
+
 ## v0.2.0 發布基準
 
 Windows 受測版 `0ee7e65`、驗收保存點 `05ad266`。發布準備僅更新文件。程式、測試及套件需求與實機受測版相同。合併前 151 項離線測試、相依性、格式、敏感資訊及 239 份保存檔案雜湊檢查通過。詳見 [實機紀錄與限制](docs/驗收.md) 和 [發行頁](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.2.0)。下一階段為自動化實機驗收報告。
