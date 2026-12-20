@@ -229,3 +229,10 @@ data/
 *.sqlite*
 *.db
 *.log
+
+# 私人持股、匯入與備份（含誤放至專案根目錄的標準檔名）
+opening*.csv
+portfolio*.csv
+portfolio*.json
+portfolio*.bak
+*.sqlite3-*
