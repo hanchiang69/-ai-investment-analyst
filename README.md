@@ -1,18 +1,20 @@
 # AI Investment Analyst v0.4.0 開發版
 
-## 第一階段　獨立持股帳本
+## 第二階段　交易管理與移動平均成本
 
-從 [v0.3.0](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.3.0) 續作。已支援手動或 CSV 建立期初庫存、成本狀態、完整修正版、稽核、備份、還原及遷移。交易、估值及投資績效尚未開放。詳見 [四階段規格與計算公式](docs/v0.4.md) 和 [私人帳本操作手冊](docs/v0.4.md#第一階段操作手冊)。
+從 [v0.3.0](https://github.com/hanchiang69/-ai-investment-analyst/releases/tag/v0.3.0) 續作。已支援手動或 CSV 建立期初庫存、成本狀態、完整修正版、稽核、備份、還原及遷移。第二階段增加買賣、股利、分割、增資、存提與換匯、修正與撤銷，依事件日期重播原幣成本與現金。估值及投資績效尚未開放。詳見 [四階段規格與計算公式](docs/v0.4.md) 和 [私人帳本操作手冊](docs/v0.4.md#第一階段操作手冊)。
 
-[Windows 離線功能驗收](docs/驗收.md#windows-11-離線功能驗收) 已通過 230 項測試，包含 38 項虛構持股案例。真實持股尚未初始化，私人帳本實機驗收仍待完成。下次請依 [本機初始化與核對](docs/v0.4.md#本機初始化與核對) 操作。
+第一階段 [Windows 離線功能驗收](docs/驗收.md#windows-11-離線功能驗收) 已通過 230 項測試，包含 38 項虛構持股案例。使用者另已確認私人帳本核對通過。新帳本請依 [本機初始化與核對](docs/v0.4.md#本機初始化與核對) 操作。
 
-以下命令只重驗既有行情批次與隔離測試，無需輸入持股。
+**舊帳本不必重新初始化。** 驗收工具 `0.4.0-dev.2` 僅重播既有行情及暫存的虛構交易，不開啟或升級私人帳本。Windows 複驗預期 286 項通過，含 38 項持股資料庫及 56 項交易管理測試。嚴格行情一致性獨立判定。請先執行下方命令核對 [驗收紀錄](docs/驗收.md)。
+
+[第二階段交易操作](docs/v0.4.md#第二階段交易操作) 說明 `post`、`journal`、`balances`、`correct` 和 `cancel`。先在模擬帳本練習。版本 2 日後使用交易功能前須另行備份並明確執行 `migrate` 升至版本 3。請勿分享任何私人明細。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m analyst.accept --data-dir data\v02-accept --date 2026-12-17 --run 20261219T141036_627395Z
 ```
 
-手動建檔時請在私人環境執行 `.\.venv\Scripts\python.exe -X utf8 -m analyst.portfolio init --real`，依提示貼上完整清單。模擬操作另選 `--simulation`。私人資料位於對應的 `data/portfolio/` 子目錄，不加入 Git。資料庫與備份未加密，請勿上傳。
+僅限尚未建檔的新帳本，請在私人環境執行 `.\.venv\Scripts\python.exe -X utf8 -m analyst.portfolio init --real`，依提示貼上完整清單。模擬操作另選 `--simulation`。私人資料位於對應的 `data/portfolio/` 子目錄，不加入 Git。資料庫與備份未加密，請勿上傳。
 
 ## Windows 11 單一指令離線驗收
 
@@ -120,7 +122,7 @@ notepad .env
 AI-Investment-Analyst/
 ├─ analyst/
 │  ├─ __main__.py       命令列、日誌與匯出
-│  ├─ portfolio/        私人持股資料庫、版本遷移及期初操作
+│  ├─ portfolio/        獨立帳本、期初、交易、版本遷移與成本重播
 │  ├─ model.py          標的、時區、日曆及檢核
 │  ├─ sources.py        資料來源、重試、原始回應
 │  ├─ twelve.py         Twelve Data 格式與欄位檢查

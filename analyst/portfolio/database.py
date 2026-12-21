@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
 
+from . import journal
 from .opening import CATALOG, Invalid, Lot, as_of, prepare, require
 from .schema import APP_ID, MIGRATIONS, VERSION
 
@@ -162,6 +163,11 @@ class Ledger:
             )
             lots = read_lots(db, n)
             require(prepare(lots, self.catalog) == lots, "期初資料格式不符")
+        if version >= 3:
+            if revisions:
+                journal.reconstruct(db, self.catalog, day, lots)
+            else:
+                require(not journal.read(db, self.catalog), "交易缺少期初版本")
         return version
 
     @contextmanager
@@ -204,9 +210,8 @@ class Ledger:
         with self.open(write=True) as db:
             require(latest(db) == previous, "已初始化或版本已變動，請先查核目前版本")
             require(
-                not db.execute("SELECT 1 FROM events LIMIT 1").fetchone()
-                and not db.execute("SELECT 1 FROM daily_snapshots LIMIT 1").fetchone(),
-                "已有後續事件或快照，尚未支援重播，拒絕變更",
+                not db.execute("SELECT 1 FROM daily_snapshots LIMIT 1").fetchone(),
+                "已有快照，尚未支援快照重建，拒絕變更",
             )
             if previous:
                 prior_day = db.execute(
@@ -247,6 +252,47 @@ class Ledger:
             self.validate(db)
             return n
 
+    def journal(self):
+        with self.open() as db:
+            return journal.read(db, self.catalog)
+
+    def balances(self, until=None):
+        with self.open() as db:
+            n = latest(db)
+            require(n, "請先建立期初版本")
+            day = db.execute("SELECT as_of FROM opening_sets WHERE revision=?", (n,)).fetchone()[0]
+            return journal.reconstruct(db, self.catalog, day, read_lots(db, n), until=until)
+
+    def post(self, entry):
+        return self.post_many([entry])[0]
+
+    def post_many(self, entries, *, source="手動"):
+        return self._change(entries, source=source)
+
+    def correct(self, target, entry, *, reason):
+        require(type(target) is int, "請指定交易版本編號")
+        return self._change([entry], target=target, reason=reason)[0]
+
+    def cancel(self, target, *, reason):
+        return self._change([None], target=target, reason=reason, cancel=True)[0]
+
+    def _change(self, entries, **options):
+        with self.open(write=True) as db:
+            revision = latest(db)
+            require(revision, "請先建立期初版本")
+            require(
+                not db.execute("SELECT 1 FROM daily_snapshots LIMIT 1").fetchone(),
+                "已有快照，不可變更交易",
+            )
+            keys = [
+                journal.append(db, self.catalog, revision, entry, now(), **options)
+                for entry in entries
+            ]
+            require(keys, "沒有交易可登錄")
+            # 證據、分錄與剩餘有效事件完整重播。任何錯誤皆回滾整批。
+            self.validate(db)
+            return keys
+
     def backup(self):
         name = "backup-" + uuid.uuid4().hex + ".sqlite3"
         check_file(self.path)
@@ -271,6 +317,11 @@ class Ledger:
             old = db.execute("PRAGMA user_version").fetchone()[0]
             if old == VERSION:
                 return None
+            require(
+                not db.execute("SELECT 1 FROM events LIMIT 1").fetchone()
+                and not db.execute("SELECT 1 FROM daily_snapshots LIMIT 1").fetchone(),
+                "舊版預留表已有非預期資料，拒絕升級",
+            )
             backup = self.backup()
             upgrade(db, old, VERSION)
             self.validate(db)

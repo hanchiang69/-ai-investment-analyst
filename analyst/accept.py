@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.4.0-dev.1"
+VERSION = "0.4.0-dev.2"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -181,10 +181,13 @@ class AcceptanceResult(unittest.TestResult):
     """報告只接收隔離案例的通過數，不讀取本機帳本。"""
 
     portfolio_passed = 0
+    journal_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_portfolio."):
+        if test.id().startswith("tests.test_journal."):
+            self.journal_passed += 1
+        elif test.id().startswith("tests.test_portfolio."):
             self.portfolio_passed += 1
 
 
@@ -210,6 +213,7 @@ def test_worker():
     data = dict(
         總數=result.testsRun,
         持股資料庫通過=result.portfolio_passed,
+        交易管理通過=result.journal_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -257,9 +261,13 @@ def preflight(r):
         if stats["跳過"]:
             raise replay.Missing("測試未全部執行")
         count = stats.get("持股資料庫通過")
-        if type(count) is not int or not 0 < count <= stats["通過"]:
+        if type(count) is not int or not 38 <= count <= stats["通過"]:
             raise replay.Missing("缺少持股資料庫隔離測試證據")
+        trades = stats.get("交易管理通過")
+        if type(trades) is not int or trades < 56 or stats["通過"] - count - trades < 192:
+            raise replay.Missing("交易管理或既有回歸測試證據不足")
         r["測試"]["持股資料庫通過"] = count
+        r["測試"]["交易管理通過"] = trades
 
 
 def now():

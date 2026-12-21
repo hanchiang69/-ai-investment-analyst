@@ -74,5 +74,35 @@ V2 = (
        WHEN EXISTS(SELECT 1 FROM audit_log WHERE object_type='期初' AND new_version=NEW.revision)
        BEGIN SELECT RAISE(ABORT,'期初版本已封存'); END""",
 )
-MIGRATIONS = (V1, V2)
+# 既有 events.sequence 保留實體寫入順序，經濟事件順序由 event_inputs 保存。
+V3 = (
+    """CREATE TABLE event_inputs(
+        event_id INTEGER PRIMARY KEY REFERENCES events,
+        reference TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
+        day_order INTEGER NOT NULL CHECK(day_order>0),
+        opening_revision INTEGER NOT NULL REFERENCES opening_sets,
+        rules TEXT NOT NULL, payload TEXT NOT NULL,
+        UNIQUE(reference,revision))""",
+    *(
+        f"""CREATE TRIGGER lock_{table}_{op} BEFORE {op} ON {table}
+        BEGIN SELECT RAISE(ABORT,'交易歷史不可覆寫'); END"""
+        for table in (
+            "events",
+            "event_inputs",
+            "trades",
+            "dividends",
+            "actions",
+            "cash_movements",
+            "reserves",
+        )
+        for op in ("UPDATE", "DELETE")
+    ),
+    *(
+        f"""CREATE TRIGGER seal_{table} BEFORE INSERT ON {table}
+        WHEN EXISTS(SELECT 1 FROM event_inputs WHERE event_id=NEW.event_id)
+        BEGIN SELECT RAISE(ABORT,'交易明細已封存'); END"""
+        for table in ("trades", "dividends", "actions", "cash_movements", "reserves")
+    ),
+)
+MIGRATIONS = (V1, V2, V3)
 VERSION = len(MIGRATIONS)

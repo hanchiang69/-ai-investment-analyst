@@ -10,7 +10,7 @@ from .opening import HEADER, Invalid, as_of, basis, read_csv, require
 from .schema import VERSION
 
 PROJECT = Path(__file__).resolve().parents[2]
-HELP = """本機初始庫存管理（不連網）
+HELP = """本機期初及交易管理（不連網）
 python -m analyst.portfolio 操作 --real 或 --simulation
   create      建立空白獨立帳本
   template    建立私人 opening.csv 空白範本
@@ -20,6 +20,12 @@ python -m analyst.portfolio 操作 --real 或 --simulation
   check       檢查資料庫及版本，不列私人明細
   view        在本機顯示私人期初明細，可另加 --revision 版號
   history     在本機顯示私人版本歷程與修正原因
+  post        登錄事件，另加 --csv 可批次匯入
+  event-template 建立私人交易 CSV 空白範本
+  journal     在本機查看私人交易編號及版本歷程
+  correct     依有效編號修正，輸入整筆替代事件
+  cancel      依有效編號撤銷
+  balances    私人原幣重播，可另加 --date YYYY-MM-DD
   backup      建立本機備份
   restore     由同模式備份還原至不存在的帳本
   migrate     升級舊版持股帳本，升級前自動備份
@@ -103,6 +109,10 @@ def dispatch(args):
     action, mode, *options = args
     ledger = Ledger(PROJECT, mode[2:])
     print("真實帳本" if mode == "--real" else "模擬帳本")
+    if action in ("post", "event-template", "correct", "cancel", "journal", "balances"):
+        from .commands import run
+
+        return run(ledger, action, options)
     if action == "view" and len(options) == 2 and options[0] == "--revision":
         return view(ledger, int(options[1]))
     require(not options or (action == "revise" and options == ["--csv"]), "參數不符")
