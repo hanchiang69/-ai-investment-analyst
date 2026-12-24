@@ -1,5 +1,12 @@
 # AI Investment Analyst 開發進度
 
+## v0.4.0 第四階段｜資產報告及匯出，待 Windows 11 離線驗收
+
+- 分支 `codex/v0.4-portfolio-management`。第三階段 Windows 結案 [2ada6e8](https://github.com/hanchiang69/-ai-investment-analyst/commit/2ada6e8)，第四階段受測程式 [de558a5](https://github.com/hanchiang69/-ai-investment-analyst/commit/de558a5)。[最新保存紀錄](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.4-portfolio-management/)。驗收工具 `0.4.0-dev.4`、報告格式 `0.4.0-4`，私人帳本結構仍為 3，正式版仍為 v0.3.0。
+- `export` 以同一份唯讀帳本資料建立九張表、繁體中文摘要與檢查碼，`verify-export` 可離線核對檔案。固定本機分模式保存，不會自動匯出、上傳或把私人資料放入驗收摘要。未新增行情服務。詳見[操作及保密說明](docs/v0.4.md#第四階段資產報告及匯出)。
+- **雲端功能通過**　379／379，含新增 32 項。174 項指標重算一致。雲端美股單一來源，嚴格 2。Windows 原批的 VOO 成交量 B 級 OPEN 繼續保留。C 級匯率不換算、調整價與公司行動限制、歷史成本缺漏與分段證據規則不變。詳見[第四階段驗收](docs/驗收.md#第四階段雲端驗收及-windows-待驗項目)。
+- **下次從 Windows 11 開始**　以 `git pull --ff-only origin codex/v0.4-portfolio-management` 更新同名分支，執行 [單指令驗收](docs/v0.4.md#第四階段資產報告及匯出)。只需核對新 `驗收摘要.md`。無須遷移、重建或匯出個人帳本。等待實機結果，尚未合併或發布。
+
 ## v0.4.0 第三階段｜資產估值及損益計算，Windows 離線功能驗收通過
 
 - 在 `codex/v0.4-portfolio-management` 從 `16d2a7e` 接續。第二階段私人帳本遷移結案 `3cc2c56`。第三階段程式及雲端受測提交 [be45913](https://github.com/hanchiang69/-ai-investment-analyst/commit/be45913)，驗收器 `0.4.0-dev.3`，估值規則 `0.4.0-3`。帳本維持版本 3，不必重新初始化、升級或輸入持股。
