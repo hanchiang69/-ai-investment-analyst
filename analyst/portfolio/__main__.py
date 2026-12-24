@@ -26,6 +26,8 @@ python -m analyst.portfolio 操作 --real 或 --simulation
   correct     依有效編號修正，輸入整筆替代事件
   cancel      依有效編號撤銷
   balances    私人原幣重播，可另加 --date YYYY-MM-DD
+  value       私人估值 --date 日期 --run 批次 [--data-dir 行情目錄]
+              可加 --start 起日 起始批次、--reserve 輸入預留、--save 存衍生快照
   backup      建立本機備份
   restore     由同模式備份還原至不存在的帳本
   migrate     升級舊版持股帳本，升級前自動備份
@@ -109,6 +111,10 @@ def dispatch(args):
     action, mode, *options = args
     ledger = Ledger(PROJECT, mode[2:])
     print("真實帳本" if mode == "--real" else "模擬帳本")
+    if action == "value":
+        from .pricing import run as pricing
+
+        return pricing(ledger, PROJECT, options)
     if action in ("post", "event-template", "correct", "cancel", "journal", "balances"):
         from .commands import run
 

@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.4.0-dev.2"
+VERSION = "0.4.0-dev.3"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -182,10 +182,13 @@ class AcceptanceResult(unittest.TestResult):
 
     portfolio_passed = 0
     journal_passed = 0
+    valuation_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_journal."):
+        if test.id().startswith("tests.test_valuation."):
+            self.valuation_passed += 1
+        elif test.id().startswith("tests.test_journal."):
             self.journal_passed += 1
         elif test.id().startswith("tests.test_portfolio."):
             self.portfolio_passed += 1
@@ -214,6 +217,7 @@ def test_worker():
         總數=result.testsRun,
         持股資料庫通過=result.portfolio_passed,
         交易管理通過=result.journal_passed,
+        資產估值通過=result.valuation_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -268,6 +272,14 @@ def preflight(r):
             raise replay.Missing("交易管理或既有回歸測試證據不足")
         r["測試"]["持股資料庫通過"] = count
         r["測試"]["交易管理通過"] = trades
+        pricing = stats.get("資產估值通過")
+        if (
+            type(pricing) is not int
+            or pricing < 61
+            or stats["通過"] - count - trades - pricing < 192
+        ):
+            raise replay.Missing("資產估值或既有回歸測試證據不足")
+        r["測試"]["資產估值通過"] = pricing
 
 
 def now():
@@ -414,6 +426,24 @@ def inspect(opts, r, temp):
         with closing(replay.read_db(temp / "market.sqlite3")) as db:
             r["跨批對照"] = replay.previous(db, root, report, rows, temp)
             r["計算一致性"] = replay.compare(db, report, rows, temp)
+    with step(r, "估值用行情授權核對"):
+        from .portfolio.quotes import load_market
+        from .readiness import preflight
+
+        market = load_market(temp, batch, TARGET)
+        for s in report["標的"]:
+            rule = preflight(s, ["價格"], TARGET, 1, 0)
+            q = market.prices[s["代號"]]
+            check(
+                (q.approved(TARGET) is not None)
+                == (rule["使用"] == "允許" and s["來源"] != "yfinance"),
+                "估值用價格與授權不符",
+            )
+        check(market.fx.grade == "C" and market.fx.approved(TARGET) is None, "央行匯率限制異常")
+        r["估值授權"] = dict(
+            原始收盤核准=sum(q.approved(TARGET) is not None for q in market.prices.values()),
+            央行匯率="C 級限制，未換算",
+        )
     with step(r, "原始資料未變更"):
         replay.unchanged(hashes)
         if not opts.run:
