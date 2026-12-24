@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import database as db
+from . import valuation
 from .opening import Invalid, require
 from .pricing import inputs
 from .statements import COLUMNS, FORMAT, MODES, build, markdown
@@ -157,6 +158,7 @@ def verify_files(folder, mode, expected=None):
                     list(csv.reader(f, strict=True)) == list(lines(name, rows)), "CSV 與 JSON 不符"
                 )
     require((folder / MD).read_bytes() == markdown(tables).encode("utf-8-sig"), "資產報告摘要不符")
+    return tables["組合總覽"][0]["估值版本"]
 
 
 def export(ledger, markets, *, reserves=None):
@@ -182,15 +184,17 @@ def export(ledger, markets, *, reserves=None):
 
 def verify_export(ledger, batch):
     require(BATCH.fullmatch(batch), "請指定正確的報告批號")
-    verify_files(private_root(ledger) / batch, ledger.mode)
+    return verify_files(private_root(ledger) / batch, ledger.mode)
 
 
 def run(ledger, project, action, options):
     try:
         if action == "verify-export":
             require(len(options) == 1, "請提供單一匯出批號")
-            verify_export(ledger, options[0])
-            print("本機報告檢查碼、SQLite、CSV、JSON 與摘要核對通過。未重讀私人帳本。")
+            version = verify_export(ledger, options[0])
+            print("本機報告檢查碼、SQLite、CSV、JSON 與摘要核對通過。未重讀私人帳本或重驗行情。")
+            if version != valuation.VERSION:
+                print("估值版本不同，請以新版重新匯出並核對公司行動，勿沿用舊報告的損益判定。")
             return
         markets, reserved, _ = inputs(project, options)
         batch = export(ledger, markets, reserves=reserved)

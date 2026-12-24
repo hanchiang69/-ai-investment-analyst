@@ -7,7 +7,7 @@ from decimal import localcontext
 from .engine import CURRENCIES, Position, amount, apply_event, replay, settlement
 from .opening import as_of, require
 
-VERSION = "0.4.0-3"
+VERSION = "0.4.0-3.1"
 ZERO = D(0)
 
 
@@ -39,7 +39,7 @@ class Market:
     batch: str
     prices: dict[str, Quote]
     fx: Quote | None
-    # 必須核對個人憑證的股數事件；市場公告不得直接變更帳本。
+    # 兩張表同時有該代號才表示已核對至 day。空元組代表無事件，缺鍵代表未知。
     actions: dict[str, tuple] = field(default_factory=dict)
     coverage: dict[str, str] = field(default_factory=dict)
 
@@ -135,11 +135,19 @@ def account(opening, lots, entries, catalog, end):
 
 def action_issue(code, trace, entries, market):
     """事件在生效日交易前發生。已出清至重新建倉之間不套用。"""
-    own = [e for e in entries if e.code == code]
-    if any(start < market.coverage.get(code, start) for start, _ in trace.held):
+    # 事件在交易前生效，逐段核對 (建倉日, 出清日或估值日]，包含過去已出清的部位。
+    held = [(start, end) for start, end in trace.held if start < end]
+    if not held:
+        return None
+    first = market.coverage.get(code)
+    events = market.actions.get(code)
+    if not first or events is None:
+        return "公司行動證據缺失或核對失敗，無法確認持有期間股數與損益"
+    if any(start < first for start, _ in held):
         return "公司行動涵蓋期間不足，無法確認持股股數"
-    for day, kind, *ratio in market.actions.get(code, ()):
-        if not any(start < day <= end for start, end in trace.held):
+    own = [e for e in entries if e.code == code]
+    for day, kind, *ratio in events:
+        if not any(start < day <= end for start, end in held):
             continue
         allowed = {
             "分割": ("分割",),
@@ -173,7 +181,8 @@ def line(code, p, trace, state, market, asset, issue):
     )
     native = diff(value, p.cost)
     cash_div = state.dividends.get(code, ZERO)
-    gain = total([p.realized, native, cash_div])
+    realized = None if issue else p.realized
+    gain = total([realized, native, cash_div])
     reason = []
     if issue:
         reason.append(issue)
@@ -207,7 +216,7 @@ def line(code, p, trace, state, market, asset, issue):
         原幣估值狀態="完整" if value is not None else "不完整",
         原幣損益狀態="完整" if gain is not None else "不完整",
         台幣市值=convert(value, rate),
-        已實現損益=p.realized,
+        已實現損益=realized,
         未實現損益=native,
         現金股利毛額=trace.gross,
         現金股利淨額=cash_div,
@@ -218,10 +227,10 @@ def line(code, p, trace, state, market, asset, issue):
         累計投入成本=trace.invested,
         累計含息成本報酬率=percent(gain, trace.invested),
         剩餘台幣成本=trace.base,
-        台幣已實現價格損益=trace.realized_price,
-        台幣已實現匯兌損益=trace.realized_fx,
+        台幣已實現價格損益=None if issue else trace.realized_price,
+        台幣已實現匯兌損益=None if issue else trace.realized_fx,
         台幣未實現價格損益=convert(native, rate),
-        台幣未實現匯兌損益=diff(convert(p.cost, rate), trace.base),
+        台幣未實現匯兌損益=None if issue else diff(convert(p.cost, rate), trace.base),
         台幣現金股利=trace.dividends_twd,
         限制原因=reason,
     )
@@ -285,7 +294,9 @@ def summarize(rows, state, market, reserves, entries):
         amounts = {g: total(r["台幣市值"] for r in rows.values() if r[group] == g) for g in groups}
         weights[group] = allocation(amounts | {"現金": total(cash.values())}, net)
     gaps = [c + " 現金未知" for c, n in state.cash.items() if n is None]
-    gaps.extend(k + " 缺可用市值" for k, v in stocks.items() if v is None)
+    for code, row in rows.items():
+        if row["台幣市值"] is None:
+            gaps.append(code + " " + ("、".join(row["限制原因"]) or "缺可用市值"))
     if cash["USD"] is None and state.cash["USD"] is not None:
         gaps.append("美元現金缺核准匯率")
     attribution = {
@@ -322,17 +333,12 @@ def value(opening, lots, entries, catalog, market, *, reserves=None):
         ctx.prec = 80
         state, traces = account(opening, lots, entries, catalog, market.day)
         rows = {}
+        blocked = {}
         for code, p in sorted(state.positions.items()):
             issue = action_issue(code, traces[code], entries, market)
-            row = line(code, p, traces[code], state, market, catalog[code], issue)
             if issue:
-                row.update(
-                    台幣未實現匯兌損益=None,
-                    台幣已實現價格損益=None,
-                    台幣已實現匯兌損益=None,
-                    已實現損益=None,
-                )
-            rows[code] = row
+                blocked[code] = issue
+            rows[code] = line(code, p, traces[code], state, market, catalog[code], issue)
         fx = market.fx
         return dict(
             日期=market.day,
@@ -345,6 +351,7 @@ def value(opening, lots, entries, catalog, market, *, reserves=None):
             匯率原始檔=fx.raw if fx else None,
             每美元新台幣=fx.approved(market.day) if fx else None,
             持股=rows,
+            公司行動限制=blocked,
             **summarize(rows, state, market, reserves or {}, entries),
         )
 
@@ -365,7 +372,12 @@ def period(points, entries):
         profit = diff(diff(nav[-1], nav[0]), external)
         reason = ""
         rate = None
-        if external is None:
+        # 任何指定分段存在股數疑義，不能只用首尾淨值宣告完整。
+        blocked = [p["日期"] + " " + code for p in points for code in p.get("公司行動限制", {})]
+        if blocked:
+            profit = None
+            reason = "持有期間公司行動證據或憑證不足，暫停期間績效（" + "、".join(blocked) + "）"
+        elif external is None:
             reason = "外部流量缺實際匯率"
         elif profit is None:
             reason = "期初或期末淨值不完整"

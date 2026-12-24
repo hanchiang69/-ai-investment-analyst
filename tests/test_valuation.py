@@ -43,7 +43,13 @@ def quote(n, day=LATER, level="A"):
 
 def market(day=LATER, tw="12", us="24", rate="32"):
     return Market(
-        day, "虛構批次", {TW.code: quote(tw, day), US.code: quote(us, day)}, quote(rate, day)
+        day,
+        "虛構批次",
+        {TW.code: quote(tw, day), US.code: quote(us, day)},
+        quote(rate, day),
+        # 虛構行情已確認涵蓋期初至估值日且沒有事件。缺證據另設反例。
+        actions={code: () for code in CAT},
+        coverage={code: DAY for code in CAT},
     )
 
 
@@ -467,9 +473,8 @@ class Input(unittest.TestCase):
         with (
             patch.object(quotes, "saved"),
             patch.object(quotes, "match"),
-            patch.object(quotes, "actions", return_value=()),
         ):
-            return quotes.price(None, None, self.report, [self.bar], self.asset, LATER)[0]
+            return quotes.price(None, None, self.report, [self.bar], self.asset, LATER)
 
     def test_volume_only_not_price(self):
         self.assertEqual(self.price().approved(LATER), 12)
@@ -554,9 +559,8 @@ class Input(unittest.TestCase):
         with (
             patch.object(quotes, "saved"),
             patch.object(quotes, "match"),
-            patch.object(quotes, "actions", return_value=()),
         ):
-            q = quotes.price(None, db_mock, self.report, [left], asset, LATER)[0]
+            q = quotes.price(None, db_mock, self.report, [left], asset, LATER)
             self.assertEqual(q.approved(LATER), 12)
             db_mock.execute.return_value.fetchone.return_value = None
             with self.assertRaises(Invalid):

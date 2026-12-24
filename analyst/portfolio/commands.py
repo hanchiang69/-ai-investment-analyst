@@ -77,6 +77,7 @@ def display(v):
 
 def print_state(state, catalog):
     print("私人交易重播，原幣計價，請勿分享。")
+    print("僅列帳面試算，未核對公司行動原文。請用 value 查看經證據核對的損益與限制。")
     print("代號 幣別 股數 成本狀態 剩餘總成本 移動平均成本 累計賣出實現損益")
     for code, p in sorted(state.positions.items()):
         print(
