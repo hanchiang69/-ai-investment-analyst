@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.4.0-dev.3"
+VERSION = "0.4.0-dev.4"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -183,10 +183,13 @@ class AcceptanceResult(unittest.TestResult):
     portfolio_passed = 0
     journal_passed = 0
     valuation_passed = 0
+    exports_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_valuation."):
+        if test.id().startswith("tests.test_exports."):
+            self.exports_passed += 1
+        elif test.id().startswith("tests.test_valuation."):
             self.valuation_passed += 1
         elif test.id().startswith("tests.test_journal."):
             self.journal_passed += 1
@@ -218,6 +221,7 @@ def test_worker():
         持股資料庫通過=result.portfolio_passed,
         交易管理通過=result.journal_passed,
         資產估值通過=result.valuation_passed,
+        資產報告通過=result.exports_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -280,6 +284,14 @@ def preflight(r):
         ):
             raise replay.Missing("資產估值或既有回歸測試證據不足")
         r["測試"]["資產估值通過"] = pricing
+        reports = stats.get("資產報告通過")
+        if (
+            type(reports) is not int
+            or reports < 32
+            or stats["通過"] - count - trades - pricing - reports < 192
+        ):
+            raise replay.Missing("資產報告或既有回歸測試證據不足")
+        r["測試"]["資產報告通過"] = reports
 
 
 def now():

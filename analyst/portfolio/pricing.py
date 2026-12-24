@@ -15,6 +15,11 @@ from .valuation import VERSION, period, value
 
 
 def calculate(ledger, markets, *, reserves=None):
+    return calculate_with_records(ledger, markets, reserves=reserves)[0]
+
+
+def calculate_with_records(ledger, markets, *, reserves=None):
+    """交易明細和估值共用同一份唯讀帳本，不另查可能已修正的版本。"""
     require(markets, "缺少估值批次")
     with ledger.open() as conn:
         n = db.latest(conn)
@@ -22,7 +27,9 @@ def calculate(ledger, markets, *, reserves=None):
         start = conn.execute("SELECT as_of FROM opening_sets WHERE revision=?", (n,)).fetchone()[0]
         lots = db.read_lots(conn, n)
         records = journal.read(conn, ledger.catalog)
-        entries = [r.entry for r in journal.active(records)]
+        active = journal.active(records)
+        entries = [r.entry for r in active]
+        current = [r for r in active if r.entry.day <= markets[-1].day]
         uid = conn.execute("SELECT uuid FROM book").fetchone()[0]
     results = [
         value(
@@ -36,12 +43,12 @@ def calculate(ledger, markets, *, reserves=None):
         帳本識別=uid,
         帳本模式=ledger.mode,
         期初基準日=start,
-        有效交易版本=[r.id for r in journal.active(records) if r.entry.day <= markets[-1].day],
+        有效交易版本=[r.id for r in current],
     )
     if len(results) > 1:
         result["期間績效"] = period(results, entries)
         result["績效批次"] = [m.batch for m in markets]
-    return result
+    return result, current
 
 
 def encode(n):
@@ -160,14 +167,14 @@ def show(result):
         print("未指定期初行情批次，無期間績效。")
 
 
-def run(ledger, project, args):
+def inputs(project, args, *, allow_save=False):
     options = list(args)
     params = {}
     flags = set()
     earlier = []
     while options:
         k = options.pop(0)
-        if k in ("--save", "--reserve") and k not in flags:
+        if (k == "--reserve" or (k == "--save" and allow_save)) and k not in flags:
             flags.add(k)
         elif k == "--start" and len(options) >= 2:
             earlier.append((options.pop(0), options.pop(0)))
@@ -193,6 +200,11 @@ def run(ledger, project, args):
             reserved[currency] = amount(
                 decimal_text(input(currency + " 當日預留金額，未知留空　").strip())
             )
+    return markets, reserved, flags
+
+
+def run(ledger, project, args):
+    markets, reserved, flags = inputs(project, args, allow_save=True)
     result = calculate(ledger, markets, reserves=reserved)
     if "--save" in flags:
         print("已保存私人估值快照，版本", save(ledger, result))

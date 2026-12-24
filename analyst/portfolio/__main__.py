@@ -28,6 +28,8 @@ python -m analyst.portfolio 操作 --real 或 --simulation
   balances    私人原幣重播，可另加 --date YYYY-MM-DD
   value       私人估值 --date 日期 --run 批次 [--data-dir 行情目錄]
               可加 --start 起日 起始批次、--reserve 輸入預留、--save 存衍生快照
+  export      匯出私人資產報告，參數同 value，不能加 --save
+  verify-export  核對同模式的報告，後接匯出批號，不讀帳本
   backup      建立本機備份
   restore     由同模式備份還原至不存在的帳本
   migrate     升級舊版持股帳本，升級前自動備份
@@ -111,6 +113,10 @@ def dispatch(args):
     action, mode, *options = args
     ledger = Ledger(PROJECT, mode[2:])
     print("真實帳本" if mode == "--real" else "模擬帳本")
+    if action in ("export", "verify-export"):
+        from .exports import run as export
+
+        return export(ledger, PROJECT, action, options)
     if action == "value":
         from .pricing import run as pricing
 
