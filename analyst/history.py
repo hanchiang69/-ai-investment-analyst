@@ -16,7 +16,10 @@ MAX_AGE = timedelta(days=30)
 def raw_object(directory, name):
     if not re.fullmatch(r"[0-9a-f]{64}\.raw", name):
         raise Problem("原始檔名稱異常")
-    body = (directory / name).read_bytes()
+    path = directory / name
+    if path.is_symlink():
+        raise Problem("原始檔不得使用符號連結")
+    body = path.read_bytes()
     if hashlib.sha256(body).hexdigest() + ".raw" != name:
         raise Problem("原始檔雜湊不符")
     return json.loads(body)
@@ -52,6 +55,8 @@ def monthly(pipeline, asset, days, summary):
             and db.month_valid(code, month)
             and cached_month(pipeline.c.directory, code, dates, prior, pipeline.now)
         )
+        if pipeline.update:
+            pipeline.update.cache("TWSE", "月表", reuse)
         if reuse:
             rows = {d: prior[d] for d in dates}
         else:

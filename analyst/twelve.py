@@ -54,13 +54,17 @@ def metadata(asset, meta, secrets=()):
     return shown, errors
 
 
-def decode(asset, obj, ref, secrets=()):
+def check_status(obj):
     if not isinstance(obj, dict) or obj.get("status") != "ok":
         code = obj.get("code") if isinstance(obj, dict) else None
         msg = {401: "認證失敗", 403: "權限不足", 429: "額度受限"}
         if type(code) is int and 100 <= code <= 599:
             raise Problem(f"Twelve Data 回應代碼 {code}，{msg.get(code, '未提供行情')}")
         raise Problem("Twelve Data 回應狀態異常")
+
+
+def decode(asset, obj, ref, secrets=()):
+    check_status(obj)
     _, errors = metadata(asset, obj.get("meta"), secrets)
     if errors:
         raise MetadataError(errors)

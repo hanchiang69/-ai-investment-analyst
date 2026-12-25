@@ -1,6 +1,7 @@
 """依官方欄位轉換。所有網路存取均集中於此模組。"""
 
 import hashlib
+import json
 import logging
 import os
 import time
@@ -14,7 +15,8 @@ from bs4 import BeautifulSoup
 
 from .model import NET, Problem, day, institution, number, prices, utc
 from .sessions import observed
-from .twelve import decode
+from .twelve import check_status, decode
+from .updates import PROVIDERS, YAHOO, Update, counters
 
 FM = "https://api.finmindtrade.com/api/v4/data"
 TWSE = "https://www.twse.com.tw/rwd/zh/"
@@ -23,6 +25,30 @@ CBC = "https://www.cbc.gov.tw/tw/lp-645-1-1-60.html"
 
 def safe_error(ex):
     return str(ex) if isinstance(ex, Problem) else "來源連線或回傳格式異常"
+
+
+def parse_response(response, html, source, metric):
+    try:
+        obj = (
+            BeautifulSoup(response.content, "html.parser", from_encoding="utf-8")
+            if html
+            else response.json()
+        )
+    except ValueError:
+        metric["筆數不明回應"] += 1
+        raise Problem("無法解析來源回應") from None
+    rows = None
+    if html:
+        table = obj.select_one("section.lp table.rwd-table")
+        if table:
+            rows = table.select("tr")[1:]
+    elif isinstance(obj, dict):
+        rows = obj.get("values" if source == "Twelve Data" else "data")
+    if isinstance(rows, list):
+        metric["下載筆數"] += len(rows)
+    else:
+        metric["筆數不明回應"] += 1
+    return obj
 
 
 class Client:
@@ -34,6 +60,7 @@ class Client:
         self.td = os.getenv("TWELVE_DATA_API_KEY", "").strip()
         self.audit = []
         self.last = {}
+        self.update = Update(directory)
 
     def archive(self, label, response):
         body = response.content
@@ -42,6 +69,8 @@ class Client:
                 body = body.replace(key.encode(), b"[REDACTED]")
         name = hashlib.sha256(body).hexdigest() + ".raw"
         path = self.directory / name
+        if path.is_symlink():
+            raise Problem("原始檔不得使用符號連結")
         if path.exists():
             if path.read_bytes() != body:
                 raise Problem("同名原始檔已損毀，保留舊檔並停止使用該回應")
@@ -53,30 +82,66 @@ class Client:
 
     def get(self, label, url, params=None, auth=None, html=False):
         host = urlsplit(url).hostname
+        source = PROVIDERS.get(host, "其他")
+        if source == "其他":
+            self.update.stats.setdefault(source, counters())
+        # 憑證只用於區隔此客戶端的記憶體快取，絕不進入報告。
+        key = (
+            url,
+            json.dumps(params, sort_keys=True),
+            hashlib.sha256((auth or "").encode()).digest(),
+            html,
+        )
+        return self.update.query(
+            source,
+            key,
+            lambda: self._request(label, url, params, auth, html, host, source),
+        )
+
+    def _request(self, label, url, params, auth, html, host, source):
         headers = {"Authorization": auth} if auth else {}
         for attempt in range(3):
             wait = self.last.get(host, 0) + (3.1 if host == "www.twse.com.tw" else 0.35)
             time.sleep(max(0, wait - time.monotonic()))
             self.last[host] = time.monotonic()
+            retryable = False
             try:
-                r = self.session.get(
-                    url, params=params, headers=headers, timeout=(6, 22), allow_redirects=False
-                )
-                ref = self.archive(label, r)
-                if r.status_code == 200:
+                with self.update.attempt(source, attempt > 0):
+                    metric = self.update.stats[source]
+                    r = self.session.get(
+                        url,
+                        params=params,
+                        headers=headers,
+                        timeout=(6, 22),
+                        allow_redirects=False,
+                    )
+                    if r.status_code == 429:
+                        self.update.limited.add(source)
+                    if r.status_code != 200:
+                        self.archive(label, r)
+                        retryable = r.status_code in (408, 500, 502, 503, 504)
+                        raise Problem(f"來源回應 HTTP {r.status_code}")
                     try:
-                        return (
-                            BeautifulSoup(r.content, "html.parser", from_encoding="utf-8")
-                            if html
-                            else r.json()
-                        ), ref
-                    except ValueError:
-                        raise Problem("無法解析來源回應") from None
-                error = Problem(f"來源回應 HTTP {r.status_code}")
-                if r.status_code not in (408, 500, 502, 503, 504):
-                    raise error
+                        obj = parse_response(r, html, source, metric)
+                    finally:
+                        # 即使解析失敗仍保留回應。即使歸檔失敗也計入已下載列。
+                        ref = self.archive(label, r)
+                    if isinstance(obj, dict):
+                        if source == "Twelve Data" and obj.get("status") == "error":
+                            if obj.get("code") == 429:
+                                self.update.limited.add(source)
+                            check_status(obj)
+                        if source == "FinMind" and obj.get("status") != 200:
+                            if obj.get("status") == 429:
+                                self.update.limited.add(source)
+                            raise Problem("FinMind 回應異常，請檢查權限與額度")
+                    return (obj, ref), ref["原始檔"]
             except requests.RequestException:
                 error = Problem("連線失敗或逾時")
+            except Problem as ex:
+                if not retryable:
+                    raise
+                error = ex
             if attempt < 2:
                 logging.warning("%s %s，準備第 %d 次重試", label, error, attempt + 1)
                 time.sleep(2**attempt)
@@ -114,16 +179,26 @@ class Client:
                 adjust="none",
                 prepost="false",
             )
+            previous = len(self.audit)
             obj, ref = self.get(
                 f"Twelve Data {a.code} {start} 至 {end}",
                 "https://api.twelvedata.com/time_series",
                 args,
                 "apikey " + self.td,
             )
-            if self.audit and isinstance(obj, dict) and isinstance(obj.get("values"), list):
+            if (
+                len(self.audit) > previous
+                and isinstance(obj, dict)
+                and isinstance(obj.get("values"), list)
+            ):
                 self.audit[-1]["回傳筆數"] = len(obj["values"])
             return observed(decode(a, obj, ref, (self.fm, self.td)), source, obj)
-        return self.yahoo(a, start, end)
+
+        def fetch():
+            rows = self.yahoo(a, start, end)
+            return rows, rows[0][2].get("原始檔") if rows else None
+
+        return self.update.query(YAHOO, (a, start, end, "1d/quote/prepost=false/actions"), fetch)
 
     def yahoo(self, a, start, end):
         import yfinance as yf
@@ -133,19 +208,54 @@ class Client:
         label = f"yfinance {a.code} {start} 至 {end}"
         responses = []
         archive = self.archive
+        update = self.update
+        charts = set()
 
         class Capture(curl.Session):
             def request(self, method, url, **kwargs):
-                response = super().request(method, url, **kwargs)
-                # 僅保存行情回應，不保存 cookie、驗證字串或請求網址。
-                if "/chart/" in urlsplit(url).path:
-                    ref = archive(label, response)
-                    params = kwargs.get("params") or {}
-                    if a.tw or (
-                        params.get("interval") == "1d" and params.get("includePrePost") is False
-                    ):
-                        responses.append((response, ref))
-                return response
+                if YAHOO in update.limited:
+                    update.stats[YAHOO]["受限略過"] += 1
+                    raise Problem("本批 Yahoo 已回報 429，暫停重試")
+                chart = "/chart/" in urlsplit(url).path
+                params = kwargs.get("params") or {}
+                key = (
+                    urlsplit(url).path,
+                    *(
+                        params.get(k)
+                        for k in (
+                            "period1",
+                            "period2",
+                            "range",
+                            "interval",
+                            "includePrePost",
+                            "events",
+                        )
+                    ),
+                )
+                retry = chart and key in charts
+                if chart:
+                    charts.add(key)
+                metric = update.stats[YAHOO]
+                with update.attempt(YAHOO, retry) as outcome:
+                    response = super().request(method, url, **kwargs)
+                    outcome["ok"] = response.status_code < 400
+                    if response.status_code == 429:
+                        update.limited.add(YAHOO)
+                    if chart:
+                        ref = archive(label, response)
+                        if response.status_code == 200:
+                            try:
+                                count = len(response.json()["chart"]["result"][0]["timestamp"])
+                                metric["下載筆數"] += count
+                            except (KeyError, IndexError, TypeError, ValueError):
+                                metric["筆數不明回應"] += 1
+                            if a.tw or (
+                                params.get("interval") == "1d"
+                                and params.get("includePrePost") is False
+                            ):
+                                responses.append((response, ref))
+                    # 保留 yfinance 自身的錯誤回應處理，不保存驗證請求內容。
+                    return response
 
         symbol = a.code + (".TW" if a.tw else "")
         tomorrow = date.fromisoformat(end) + timedelta(days=1)
@@ -163,7 +273,7 @@ class Client:
                 actions=True,
                 timeout=15,
             )
-            if frame.empty or not responses:
+            if YAHOO in update.limited or frame.empty or not responses:
                 raise Problem("yfinance 無資料或未取得可追溯原始回應")
             response, ref = responses[-1]
             result = response.json()["chart"]["result"][0]

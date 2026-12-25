@@ -21,8 +21,9 @@ from .model import (
     phase,
     taiwan_session,
 )
-from .sources import CBC, safe_error
+from .sources import CBC, Client, safe_error
 from .twelve import MetadataError
+from .updates import HistoryCheck, Update
 
 
 def window(days, cached, refresh):
@@ -44,6 +45,11 @@ def target_status(rows, target, state):
 
 class Pipeline:
     def __init__(self, client, store, now, refresh=False, recheck=None):
+        self.update = Update(client.directory) if isinstance(client, Client) else None
+        if self.update:
+            client.update = self.update
+            client.audit = []
+        self.history = None
         self.recheck = recheck
         self.revision_start = len(store.revisions)
         self.c, self.db, self.now, self.refresh = client, store, now, refresh
@@ -99,6 +105,21 @@ class Pipeline:
         self.report["日曆"]["台股"] = "XTAI 備援，臨時休市待核"
         return self.attempt("台股交易日", from_provider, base)
 
+    def reusable(self, kind, asset, source, rows):
+        if not self.history:
+            return rows
+        keep = {d: r for d, r in rows.items() if self.history.valid(kind, asset, source, d, r)}
+        if len(rows) != len(keep):
+            self.report.setdefault("歷史證據失效", []).append(
+                {
+                    "代號": asset.code if asset else "USD/TWD",
+                    "來源": source,
+                    "類別": kind,
+                    "重新核對日": sorted(rows.keys() - keep.keys()),
+                }
+            )
+        return keep
+
     def series(self, a, days, official, summary):
         preferred = "FinMind" if a.tw else "Twelve Data"
         choices = []
@@ -110,6 +131,7 @@ class Pipeline:
         for source in (preferred, "yfinance"):
             cached = self.db.load("K", a.code, source, days[0], days[-1])
             cached = {d: r for d, r in cached.items() if d in days}
+            cached = self.reusable("日K", a, source, cached)
             start, end = window(days, cached, self.refresh)
             if a.tw:
                 # 舊月重新核對時同步檢查主來源修訂，不把舊主來源與新官網資料誤判為永久衝突。
@@ -175,9 +197,20 @@ class Pipeline:
                     a.code + " " + source,
                     Problem(f"重複日期 {duplicates}，非交易日或越界日期 {rejected}"),
                 )
-            # 美股本次要求重查的區間只以這次回應核對，不能依舊快取通過。
+            # 美股只有本次回應能進入重查區間。台股保留歷史證據、按舊規則標 C，
+            # 保留原來源排序與證據，不可當作指定日成功更新。
             records = dict(cached) if a.tw else {d: r for d, r in cached.items() if d < start}
-            stale[source] = [d for d in records if d >= start and d not in counts]
+            missing = sorted(d for d in cached if d >= start and d not in counts)
+            if missing:
+                summary.setdefault("重查未取得", {})[source] = missing
+                self.warn(
+                    a.code + " " + source,
+                    Problem(f"更新未完成，{len(missing)} 日未回傳，不授權舊值"),
+                )
+            if self.update:
+                self.update.stats[source].setdefault("重用日K", 0)
+                self.update.stats[source]["重用日K"] += sum(d < start for d in records)
+            stale[source] = missing if a.tw else []
             for r in records.values():
                 # 比對狀態只屬於當次執行，不沿用舊的官方核對結果。
                 r.pop("衝突欄位", None)
@@ -226,6 +259,8 @@ class Pipeline:
                 if diff:
                     self.warn(a.code + " " + d, Problem("與證交所衝突：" + "、".join(diff)))
             if a.tw:
+                for d in stale[source]:
+                    records[d]["資料驗證狀態"] = "本次未取得，僅有歷史快取"
                 self.db.save("K", a.code, source, records)
             good = {d for d in records if not records[d]["異常"]}
             score = (days[-1] in good, len(good))
@@ -278,9 +313,11 @@ class Pipeline:
     def chips(self, a, days, target, t86, summary):
         rows = self.db.load("法人", a.code, "FinMind", days[0], days[-1])
         rows = {d: r for d, r in rows.items() if d in days}
+        rows = self.reusable("法人", a, "FinMind", rows)
         start, end = window(days, rows, self.refresh)
         fresh = self.attempt(a.code + " 法人", lambda: self.c.chips(a.code, start, end), {})
         summary["法人快取日"] = [d for d in rows if d >= start and d not in fresh]
+        rows = {d: r for d, r in rows.items() if d < start}
         summary["證交所法人"] = t86.get(a.code)
         for r in rows.values():
             r.pop("證交所原始檔", None)
@@ -321,11 +358,19 @@ class Pipeline:
     def fx(self, target):
         code, src = "USD/TWD", "中央銀行"
         rows = self.db.load("匯率", code, src, "1900-01-01", target)
+        # 僅核對當下需要的 250 列。缺證據時不可用更早日期湊數。
+        rows = dict(sorted(rows.items())[-250:])
+        rows = self.reusable("匯率", None, src, rows)
         cached = set(rows)
         url, seen, duplicates = CBC, set(), set()
+        visited = set()
         for _ in range(60):
             if not url:
                 break
+            if url in visited:
+                self.warn("央行", Problem("本次未完成，分頁重複"))
+                break
+            visited.add(url)
             values, url = self.attempt("央行", partial(self.c.fx_page, url), ([], None))
             for d, value in values:
                 if d > target or d > self.now.astimezone(ZoneInfo(TW)).date().isoformat():
@@ -346,11 +391,16 @@ class Pipeline:
                     "資料驗證狀態": "央行銀行間收盤" if ok else "匯率異常",
                 }
             if len(seen) >= 250 or (
-                not self.refresh and len(rows) >= 250 and any(d in cached for d in seen)
+                not self.refresh and len(cached) >= 250 and any(d in cached for d in seen)
             ):
                 break
         if target not in seen and target in rows:
             self.warn(code, Problem("本次未回傳指定日匯率，僅有同日歷史快取"))
+        if self.refresh or not seen or len(cached) < 250 or not (cached & seen):
+            rows = {d: r for d, r in rows.items() if d in seen}
+        else:
+            oldest = min(seen)
+            rows = {d: r for d, r in rows.items() if d in seen or d < oldest}
         self.db.save("匯率", code, src, rows)
         dates = sorted(rows)[-250:]
         self.output["匯率"] = [rows[d] for d in dates]
@@ -363,6 +413,10 @@ class Pipeline:
         }
 
     def run(self, requested=None, *, us_only=False):
+        if self.update:
+            if self.history is not None or self.update is not self.c.update:
+                raise Problem("每批更新須建立獨立流程")
+            self.history = HistoryCheck(self.c.directory)
         for tw, zone in ((True, TW), (False, US)):
             if tw and us_only:
                 continue
@@ -421,4 +475,6 @@ class Pipeline:
             self.report["公司行動"] = self.output["公司行動"]
         self.report["行情修訂"] = self.db.revisions[self.revision_start :]
         self.report["查詢紀錄"] = self.c.audit
+        if self.update:
+            self.report["更新統計"] = self.update.snapshot()
         return self.report

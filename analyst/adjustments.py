@@ -189,11 +189,27 @@ def action_response(pipeline, dataset, **params):
     old = db.load("公司行動索引", code, scope, today, today).get(today)
     if old and not (pipeline.refresh or pipeline.recheck):
         try:
+            stamp = datetime.fromisoformat(old["資料擷取時間"])
+            if (
+                stamp.tzinfo is None
+                or stamp.astimezone(ZoneInfo(TW)).date().isoformat() != today
+                or stamp > pipeline.now
+            ):
+                raise Problem("公司行動快取擷取日或時區不符")
             response = raw_object(pipeline.c.directory, old["原始檔"])
             if response["status"] == 200 and isinstance(response["data"], list):
-                return response["data"], old
+                data = response["data"]
+                if (dataset == SPLIT and not data) or (
+                    code != "全部" and any(row["stock_id"] != code for row in data)
+                ):
+                    raise Problem("公司行動快取內容不符")
+                if pipeline.update:
+                    pipeline.update.cache("FinMind", "公司行動", True)
+                return data, old
         except (Problem, OSError, ValueError, TypeError, KeyError):
             pass
+    if pipeline.update:
+        pipeline.update.cache("FinMind", "公司行動", False)
     if old:
         db.discard("公司行動索引", code, scope, today)
     items, ref = pipeline.c.finmind(dataset, **params)

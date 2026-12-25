@@ -84,7 +84,7 @@ class Store:
                     )
                     self.revisions.append({"修訂編號": cursor.lastrowid, **change})
             self.db.executemany(
-                "INSERT OR REPLACE INTO observations VALUES(?,?,?,?,?)",
+                "INSERT INTO observations VALUES(?,?,?,?,?) ON CONFLICT(kind,code,source,day) DO UPDATE SET payload=excluded.payload WHERE observations.payload<>excluded.payload",
                 [
                     (kind, code, source, d, json.dumps(item, ensure_ascii=False, allow_nan=False))
                     for d, item in items.items()

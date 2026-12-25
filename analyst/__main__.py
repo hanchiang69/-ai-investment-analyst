@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from . import field_quality, indicators, readiness, recursive
+from . import field_quality, indicators, readiness, recursive, updates
 from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
@@ -118,7 +118,7 @@ def export(folder, pipeline, *, us_only=False):
     ]
     for s in report["標的"]:
         r = s["指定日結果"]
-        val = r["收盤價"]
+        val = None if s["指定日"] in s.get("行情快取日", []) else r["收盤價"]
         display = "" if val is None else f"{val:.2f}"
         lines.append(
             f"|{s['代號']}|{s['指定日']}|{s.get('來源', '')}|{s['筆數']}/{s['預期筆數']}|"
@@ -185,6 +185,14 @@ def export(folder, pipeline, *, us_only=False):
     lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
     if checks:
         lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")
+    if "更新統計" in report:
+        stats = report["更新統計"] = pipeline.update.snapshot()
+        lines += updates.render(stats)
+        logging.info(
+            "行情請求 %d 次，更新 %.3f 秒，實扣額度未知",
+            stats["請求合計"],
+            stats["更新耗時秒"],
+        )
     write_json(folder / "品質報告.json", report)
     (folder / "品質報告.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     failed = report["嚴格驗收"] != "通過" if us_only else partial
@@ -197,11 +205,11 @@ def main(args):
         return 0
     opts = parse_args(args)
     logging.getLogger("dotenv").setLevel(logging.CRITICAL)
-    load_dotenv(Path.cwd() / ".env", interpolate=False)
     now = datetime.now(timezone.utc)
     root = opts.data_dir
     if opts.diagnose_us:
         return diagnose(root, opts.date)
+    load_dotenv(Path.cwd() / ".env", interpolate=False)
     folder = root / ("us-checks" if opts.check_us else "runs") / now.strftime("%Y%m%dT%H%M%S_%fZ")
     folder.mkdir(parents=True)
     logging.basicConfig(
