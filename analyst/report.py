@@ -1,6 +1,6 @@
 """品質報告與批次狀態。一般模式的成功只表示批次可繼續，並非每個用途都獲准。"""
 
-from . import readiness
+from . import field_quality, readiness
 from .quality import PRICE, VOLUME, classify
 
 
@@ -16,8 +16,11 @@ def needs_review(s):
     return any(item["等級"] >= "C" for item in q["指定日"].values())
 
 
-def quality_report(report, output, *, defer_readiness=False):
+def quality_report(report, output, *, defer_readiness=False, root=None, db=None):
     classify(report, output)
+    modern = field_quality.enabled(report)
+    if modern:
+        field_quality.attach(root, db, report, output)
     events = report["衝突紀錄"]
     incomplete = any("快取" in w or "本次未" in w for w in report["警示"])
     partial = incomplete
@@ -43,6 +46,10 @@ def quality_report(report, output, *, defer_readiness=False):
             or s.get("調整行情", {}).get("狀態") == "暫停"
             or any(e["代號"] == s["代號"] and e["等級"] >= "C" for e in events)
         )
+        if modern and any(
+            item["共同檢查"]["等級"] != "A" for item in s["欄位驗證"]["逐日"].values()
+        ):
+            restricted = True
         partial |= restricted
         s["日常處理"] = "局部受限" if restricted else "依用途檢核"
     assets = list(report["標的"])

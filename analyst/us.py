@@ -33,6 +33,9 @@ def cross_check(days, candidates, target):
                 entry[name] = {
                     k: row[k] for k in (*FIELDS, "原始檔", "資料擷取時間", "價格調整方式", "異常")
                 }
+                for key in ("日線請求", "盤別異常"):
+                    if key in row:
+                        entry[name][key] = row[key]
                 if row.get("當日分割"):
                     entry[name]["當日分割"] = True
         missing = entry["缺漏或異常來源"]

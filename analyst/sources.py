@@ -13,6 +13,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from .model import NET, Problem, day, institution, number, prices, utc
+from .sessions import observed
 from .twelve import decode
 
 FM = "https://api.finmindtrade.com/api/v4/data"
@@ -121,7 +122,7 @@ class Client:
             )
             if self.audit and isinstance(obj, dict) and isinstance(obj.get("values"), list):
                 self.audit[-1]["回傳筆數"] = len(obj["values"])
-            return decode(a, obj, ref, (self.fm, self.td))
+            return observed(decode(a, obj, ref, (self.fm, self.td)), source, obj)
         return self.yahoo(a, start, end)
 
     def yahoo(self, a, start, end):
@@ -138,7 +139,12 @@ class Client:
                 response = super().request(method, url, **kwargs)
                 # 僅保存行情回應，不保存 cookie、驗證字串或請求網址。
                 if "/chart/" in urlsplit(url).path:
-                    responses.append((response, archive(label, response)))
+                    ref = archive(label, response)
+                    params = kwargs.get("params") or {}
+                    if a.tw or (
+                        params.get("interval") == "1d" and params.get("includePrePost") is False
+                    ):
+                        responses.append((response, ref))
                 return response
 
         symbol = a.code + (".TW" if a.tw else "")
@@ -161,7 +167,8 @@ class Client:
                 raise Problem("yfinance 無資料或未取得可追溯原始回應")
             response, ref = responses[-1]
             result = response.json()["chart"]["result"][0]
-            return yahoo_rows(a, result, ref)
+            rows = yahoo_rows(a, result, ref)
+            return rows if a.tw else observed(rows, "yfinance", result)
 
     def chips(self, code, start, end):
         items, ref = self.finmind(

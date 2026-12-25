@@ -5,6 +5,8 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from . import recursive
 from . import technical as calc
+from .field_quality import CLOSE, HIGH, LOW
+from .field_quality import VERSION as FIELD_VERSION
 from .model import ADJUST
 from .quality import PRICE, VOLUME, evaluate, invalid
 from .readiness import preflight
@@ -37,8 +39,8 @@ def snapshot(s, rows, *, version=VERSION, context=None):
     bars = {r["交易日期"]: r for r in selected}
     results = []
 
-    def window(group, n, extra=0, recursive=False):
-        gate = preflight(s, [group], end, n, extra, recursive=recursive)
+    def window(group, n, extra=0, recursive=False, fields=None):
+        gate = preflight(s, [group], end, n, extra, recursive=recursive, fields=fields)
         if gate["使用"] == "暫停":
             return gate, []
         period = dates[-gate["檢查日數"] :]
@@ -57,6 +59,8 @@ def snapshot(s, rows, *, version=VERSION, context=None):
         return gate, [bars[d] for d in period] if gate["使用"] == "允許" else []
 
     def emit(label, gate, value=None, unit="", details=None):
+        if "欄位驗證" in s and label.startswith(("EMA", "MACD")):
+            gate = gate | {"欄位組": [CLOSE]}
         results.append(
             {
                 "股票代號": code,
@@ -107,7 +111,7 @@ def snapshot(s, rows, *, version=VERSION, context=None):
             emit(f"成交量變化率{lag}", gate, calc.change_percent(column(items, VOLUME), lag), "%")
 
         span = max(calc.MIN_DAYS, min(len(dates), calc.LOOKBACK))
-        wave_gate, items = window(PRICE, span)
+        wave_gate, items = window(PRICE, span, fields=[HIGH, LOW])
         days = dates[-span:]
         lows, highs = column(items, "最低價"), column(items, "最高價")
         wave = calc.swing(days, lows, highs) if items else {}
@@ -136,7 +140,7 @@ def snapshot(s, rows, *, version=VERSION, context=None):
         gates = {"波段": wave_gate, "動能": momentum, "量能": volume_check}
         worst = max(gates.values(), key=lambda g: g["等級"])
         combined = worst | {
-            "欄位組": [PRICE, VOLUME],
+            "欄位組": [HIGH, LOW, CLOSE, VOLUME] if "欄位驗證" in s else [PRICE, VOLUME],
             "起日": momentum.get("起日"),
             "檢查日數": momentum.get("檢查日數"),
         }
@@ -171,6 +175,10 @@ def snapshot(s, rows, *, version=VERSION, context=None):
                     daily,
                     None if daily else "指定日或交易日曆不完整",
                 )
+            if "欄位驗證" in s and any(
+                v.get("欄位授權版本") != FIELD_VERSION for v in context[1].values()
+            ):
+                context = (context[0], {}, "固定起算前段缺少逐欄證據，待重新驗證")
             emit_recursive(context, end, price_unit, emit)
             gate, items = window(PRICE, 20)
             values = calc.bollinger(column(items, "收盤價")) if items else (None,) * 3

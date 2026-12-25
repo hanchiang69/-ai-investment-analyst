@@ -199,7 +199,17 @@ def indicator(item):
         代號=choice(item["股票代號"], SYMBOLS),
         指標=name,
         來源=choice(item["來源"], ADJUST),
-        欄位組=choice(item["欄位組"], ("價格", "成交量", "價格、成交量")),
+        欄位組=choice(
+            item["欄位組"],
+            (
+                "價格",
+                "成交量",
+                "價格、成交量",
+                "收盤價",
+                "最高價、最低價",
+                "最高價、最低價、收盤價、成交量",
+            ),
+        ),
         單位=choice(item["單位"], ("TWD", "USD", "指數", "股", "倍", "%", "")),
         結果=value,
         使用=use,
@@ -279,6 +289,18 @@ def summary(r):
             )
         if "公司行動證據通過" in t:
             lines.append(f"公司行動證據　虛構回歸測試通過 {t['公司行動證據通過']} 項（已含於總數）")
+        if "逐欄驗證通過" in t:
+            lines.append(f"逐欄與時段　隔離測試通過 {t['逐欄驗證通過']} 項（已含於總數）")
+    if "授權對照" in r:
+        a = r["授權對照"]
+        lines.append(
+            f"逐欄版 {a['版本']}　{a['模式']}。比較 {a['比較項數']} 項，差異 {len(a['差異'])} 項。"
+        )
+        for code, item in a["標的"].items():
+            lines.append(
+                f"- {code}　指定日 OHLCV {item['五欄']}，共同檢查 {item['共同檢查']}，"
+                f"逐欄收盤估值 {item['收盤']}，全期缺正規盤請求證據 {item['缺請求日數']} 日"
+            )
     if "估值授權" in r:
         lines.append(
             f"估值用行情　當日原始收盤核准 {r['估值授權']['原始收盤核准']} 檔，央行匯率 C 級限制，未換算"

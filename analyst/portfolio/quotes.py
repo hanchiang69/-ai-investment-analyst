@@ -9,7 +9,7 @@ from decimal import Decimal as D
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import quality
+from .. import field_quality, quality
 from ..adjustments import DIVIDEND, SPLIT, tw_events, us_events
 from ..history import raw_object
 from ..model import ADJUST, FIELDS, TW, Problem, prices
@@ -190,7 +190,7 @@ def actions(root, db, report, exported, asset, day):
     return tuple(result), days[0]
 
 
-def price(root, db, report, bars, asset, day):
+def price(root, db, report, bars, asset, day, exported=None):
     code = asset.code
     s = unique(x for x in report["標的"] if x["代號"] == code)
     row = unique(x for x in bars if x["股票代號"] == code and x["交易日期"] == day)
@@ -209,7 +209,14 @@ def price(root, db, report, bars, asset, day):
         "市場、時段或價格口徑不符",
     )
     saved(db, "K", code, day, source, row)
-    gate = preflight(s, [quality.PRICE], day, 1, 0)
+    modern = field_quality.enabled(report)
+    if modern:
+        rebuilt = field_quality.build(root, db, report, s, bars, exported)
+        require(rebuilt == s["欄位驗證"], "逐欄授權與原文不符")
+        gate = field_quality.close_gate(s)
+        require(gate == s["收盤授權"], "收盤授權不符")
+    else:
+        gate = preflight(s, [quality.PRICE], day, 1, 0)
     if gate["使用"] != "允許":
         return Quote(day, source, gate["等級"], None, gate["原因"], row["原始檔"])
     require(
@@ -227,9 +234,12 @@ def price(root, db, report, bars, asset, day):
         "選用價與證據不符",
     )
     require(
-        quality.compare_group(s, day, quality.PRICE, pair, [])["等級"] == "A"
+        (modern or quality.compare_group(s, day, quality.PRICE, pair, [])["等級"] == "A")
         and not any(
-            e["代號"] == code and e["交易日期"] == day and e["類別"] == quality.PRICE
+            e["代號"] == code
+            and e["交易日期"] == day
+            and e["類別"] == quality.PRICE
+            and (not modern or e["欄位"] == "收盤價")
             for e in report["衝突紀錄"]
         ),
         "價格未雙來源核准",
@@ -241,9 +251,11 @@ def price(root, db, report, bars, asset, day):
             "SELECT payload FROM observations WHERE kind='K' AND code=? AND day=? AND source=?",
             (code, day, peer),
         ).fetchone()
+        peer_row = json.loads(other[0]) if other else {}
         require(
             other
-            and all(json.loads(other[0])[k] == pair[peer][k] for k in (*FIELDS[:4], "原始檔")),
+            and all(peer_row[k] == pair[peer][k] for k in (*FIELDS[:4], "原始檔"))
+            and (not modern or all(peer_row.get(k) == v for k, v in pair[peer].items())),
             "美股核對來源不符",
         )
     match(root, asset, source, row, day)
@@ -309,7 +321,7 @@ def load_market(root, batch, day):
             exported = None
         for code, asset in CATALOG.items():
             try:
-                quotes[code] = price(root, db, report, bars, asset, day)
+                quotes[code] = price(root, db, report, bars, asset, day, exported)
             except ERRORS:
                 quotes[code] = Quote(day, "未核准", "D", None, "缺當日正式收盤或雙來源證據不符")
             # 出清後可能不需要當日價格，仍須獨立核對歷史持有期間。

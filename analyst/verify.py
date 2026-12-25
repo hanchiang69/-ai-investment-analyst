@@ -5,10 +5,12 @@ import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
+from . import field_quality
 from .model import ASSETS, NET, Problem, calendar, defects
 from .report import quality_report
 from .us import TD, YF, cross_check
@@ -67,7 +69,13 @@ def raw_bytes(root, ref):
 
 def verify_quality(root, report, data, refs):
     replay = deepcopy(report)
-    quality_report(replay, data)
+    if field_quality.enabled(report):
+        with closing(
+            sqlite3.connect((root / "market.sqlite3").resolve().as_uri() + "?mode=ro", uri=True)
+        ) as market:
+            quality_report(replay, data, root=root, db=market)
+    else:
+        quality_report(replay, data)
     check(replay == report, "品質分級、使用限制或衝突明細不符")
     db = sqlite3.connect((root / "quality.sqlite3").resolve().as_uri() + "?mode=ro", uri=True)
     try:
@@ -237,6 +245,11 @@ def verify_indicators(directory, db, report, rows):
     else:
         check("遞迴驗證" not in report, "舊版本與遞迴驗證紀錄不符")
     expected = calculate(report, rows, version=version, contexts=contexts)
+    if field_quality.enabled(report):
+        delta = field_quality.comparison(
+            directory.parent.parent, db, report, rows, expected, replay=True
+        )
+        check(delta == report.get("授權對照"), "新舊授權差異不符")
     values = json.loads((directory / "技術指標.json").read_bytes())
     check(values == report["技術指標"] == expected, "技術指標與輸入或使用限制不符")
     saved = db.execute(

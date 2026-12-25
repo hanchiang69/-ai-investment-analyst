@@ -134,7 +134,10 @@ class Pipeline:
                         source == "yfinance"
                         and start != days[0]
                         and any(
-                            d in cached and cached[d]["收盤價"] != p["收盤價"] for d, p, _ in raw
+                            not ref.get("盤別異常")
+                            and d in cached
+                            and cached[d]["收盤價"] != p["收盤價"]
+                            for d, p, ref in raw
                         )
                     ):
                         self.warn(
@@ -150,6 +153,13 @@ class Pipeline:
                     for message in errors:
                         self.warn(a.code + " " + source, Problem(message))
                     raw = []
+            # 在任何寫入、去重及修訂前隔離不合時段的回應，保留原始檔。
+            if not a.tw:
+                rejected_sessions = {d: ref["盤別異常"] for d, _, ref in raw if ref.get("盤別異常")}
+                if rejected_sessions:
+                    summary["日期異常"].update(rejected_sessions)
+                    errors.append("盤別或正式日線未確認")
+                    raw = [item for item in raw if item[0] not in rejected_sessions]
             counts = Counter(d for d, _, _ in raw)
             duplicates = sorted(d for d in counts if counts[d] > 1)
             rejected = sorted(d for d in counts if d not in days or not start <= d <= end)

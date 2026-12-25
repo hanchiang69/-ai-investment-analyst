@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from . import indicators, readiness, recursive
+from . import field_quality, indicators, readiness, recursive
 from .diagnose import diagnose
 from .model import FIELDS, NET, Problem, day
 from .pipeline import Pipeline
@@ -75,6 +75,10 @@ def export_indicators(folder, report, db, rows):
     values = indicators.calculate(report, rows, contexts=contexts)
     report["技術指標版本"] = indicators.VERSION
     report["技術指標"] = values
+    if field_quality.enabled(report):
+        report["授權對照"] = field_quality.comparison(
+            folder.parent.parent, db.db, report, rows, values
+        )
     write_json(folder / "技術指標.json", values)
     with (folder / "技術指標.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(values[0]))
@@ -169,11 +173,15 @@ def export(folder, pipeline, *, us_only=False):
             "",
             "台股跨月核對證交所日成交表及指定日法人日報。央行使用獨立發布日序列。",
         ]
-    quality_lines, partial = quality_report(report, pipeline.output, defer_readiness=True)
+    quality_lines, partial = quality_report(
+        report, pipeline.output, defer_readiness=True, root=folder.parent.parent, db=pipeline.db.db
+    )
     lines += quality_lines
     if "行情基礎版本" in report and not us_only:
         technical_lines = export_indicators(folder, report, pipeline.db, pipeline.output["日K"])
         lines += readiness.render(report) + technical_lines
+    if field_quality.enabled(report):
+        lines += field_quality.render(report)
     lines += ["", "## 警示", ""] + ["- " + m for m in report["警示"]]
     if checks:
         lines.insert(4, f"**美股雙來源驗證{report['美股交叉驗證結果']}**　{report['完整性']}。")
@@ -212,6 +220,7 @@ def main(args):
     try:
         pipeline = Pipeline(client, db, now, opts.refresh or opts.check_us, opts.recheck_month)
         pipeline.run(opts.date, us_only=opts.check_us)
+        pipeline.report["欄位授權版本"] = field_quality.VERSION
         code = export(folder, pipeline, us_only=opts.check_us)
         save_conflicts(root / "quality.sqlite3", pipeline.report["衝突紀錄"])
         logging.info(

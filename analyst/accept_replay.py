@@ -252,7 +252,9 @@ def compare(db, report, rows, root):
             actual = list(store.load("K", code, s["來源"], s["預期交易日"][0], TARGET).values())
             check(bars == actual, "增量日 K 改變")
             tail = {d: series[d] for d in list(series)[len(series) // 2 :]}
-            info, context = recursive.assemble(store.db, s, tail, start, 2**63 - 1, intact, True)
+            info, context = recursive.assemble(
+                store.db, s, tail, start, 2**63 - 1, intact, True, raw=raw
+            )
             check(info["沿用日數"] > 0 and context == contexts[code], "前後段證據不一致")
             items = indicators.snapshot(s, actual, context=context)
             rebuilt.extend(items)
@@ -306,7 +308,13 @@ def comparison_inputs(report, rows, contexts):
     return {
         "日線": quotes(rows),
         "日曆及品質": [
-            (s["代號"], s["預期交易日"], s["資料品質"]["逐日"], s["調整行情"]["狀態"])
+            (
+                s["代號"],
+                s["預期交易日"],
+                s["資料品質"]["逐日"],
+                s["調整行情"]["狀態"],
+                s.get("欄位驗證", {}).get("逐日"),
+            )
             for s in report["標的"]
         ],
         "成交量條件證據": [
@@ -356,6 +364,8 @@ def previous(db, source, report, rows, temp):
         prior = temp / "prior"
         old, hashes = snapshot(source, batch, prior)
         folder = prior / "runs" / batch
+        if old.get("欄位授權版本") != report.get("欄位授權版本"):
+            return {"狀態": "授權版本不同，不比較結果"}
         check(old["執行時間"] == found and found < report["執行時間"], "前批不符")
         old_rows = read_rows(folder, "日K")
         verify_indicators(folder, db, old, old_rows)
@@ -385,3 +395,43 @@ def previous(db, source, report, rows, temp):
         return {"狀態": "輸入不同，不比較結果", "批次": batch, "差異類別": changes}
     check(old["技術指標"] == report["技術指標"], "相同輸入之跨批結果不符")
     return {"狀態": "同日同版輸入及結果一致", "批次": batch, "項目": len(old["技術指標"])}
+
+
+def authorization_delta(db, report, rows, root, exported):
+    """舊批次僅作離線平行對照。不得改寫既有決策、快照或衝突帳本。"""
+    from copy import deepcopy
+
+    from . import field_quality as fq
+
+    modern = fq.enabled(report)
+    shadow = deepcopy(report)
+    if not modern:
+        shadow["欄位授權版本"] = fq.VERSION
+        fq.attach(root, db, shadow, {"日K": rows, "公司行動": exported})
+        _, contexts, _ = recursive.prepare(
+            db, shadow, rows, root / "raw", replay=True, compare=True
+        )
+        values = indicators.calculate(shadow, rows, contexts=contexts)
+        delta = fq.comparison(root, db, shadow, rows, values, replay=True)
+    else:
+        delta = report["授權對照"]
+    # 僅輸出已驗證的標的、固定標籤與等級，不帶入來源的開放文字。
+    summary = {}
+    for s in shadow["標的"]:
+        d = s["欄位驗證"]["逐日"][TARGET]
+        summary[s["代號"]] = dict(
+            五欄="".join(d[k]["等級"] for k in fq.FIELDS),
+            共同檢查=d["共同檢查"]["等級"],
+            收盤=s["收盤授權"]["使用"],
+            缺請求日數=s["欄位驗證"].get("美股時段", {}).get("缺請求日數", 0),
+        )
+    return dict(
+        版本=fq.VERSION,
+        模式="逐欄批次" if modern else "舊批次隔離重驗，不回寫",
+        標的=summary,
+        比較項數=delta["比較項數"],
+        差異=[
+            {k: v for k, v in item.items() if k not in ("舊原因", "新原因")}
+            for item in delta["差異"]
+        ],
+    )

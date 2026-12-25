@@ -1,5 +1,12 @@
 # AI Investment Analyst 開發進度
 
+## v0.5.0 第一階段｜行情品質及交易時段
+
+- 正式版基準 `053b56bb0e43a93859b4616690555b7adafb452b`。使用者已回報 v0.4.0 Windows 11 部署、405 項測試和實際估值、匯出核對完成。私人帳本期初、現金及美股歷史行情證據不足的期間績效實測仍延後。未讀取任何私人檔案。
+- [開發分支最新保存點](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.5-market-quality/)　`codex/v0.5-market-quality`，驗收工具 `0.5.0-dev.1`。已加入 [專案長期規範、原幣原則與第一階段規格](docs/v0.5.md)。群組 `0.1.1` 及逐欄 `0.5.0-1` 並行。指標依欄位與完整期間判斷，固定種子前段須能重查。估值要求原始 A 級收盤及共同證據。帳本仍為 v3。
+- 雲端 455／455 通過，含既有 405 與新增 50。公開行情副本 174 項全量及分段一致。雲端美股僅單一來源，嚴格及工具結束碼 2。VOO 量差 B 級 OPEN、2885 與 2890 公司行動、調整價格及央行匯率限制保留。交易所實際延長盤制度與供應商最終發布證據仍有缺口。
+- **停在 Windows 離線驗收**。下一步照 [複驗指令](docs/驗收.md#v050-第一階段) 檢查舊版正式批次和隔離對照。不得以雲端模擬宣稱 Windows 或新雙來源行情已通過。待使用者確認，才可開始第二階段原幣資產配置及報告改善。未合併、未標記、未發布。
+
 ## v0.4.0 正式版準備｜持股管理與資產損益計算
 
 - 分支 `codex/v0.4-portfolio-management`，由 [916c4bb](https://github.com/hanchiang69/-ai-investment-analyst/commit/916c4bb) 接續。修正及受測提交 [9037098](https://github.com/hanchiang69/-ai-investment-analyst/commit/9037098)，驗收工具 `0.4.0-dev.5`，估值 `0.4.0-3.1`。[最新文件保存點](https://github.com/hanchiang69/-ai-investment-analyst/commits/codex/v0.4-portfolio-management/)。帳本版本 3、交易成本、行情、指標及原始品質規則維持不變。

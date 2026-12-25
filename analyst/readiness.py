@@ -1,5 +1,6 @@
 """只檢查資料前置條件，沒有計算指標或發出訊號。"""
 
+from .field_quality import CLOSE, authorization
 from .quality import PRICE, VOLUME, evaluate
 
 # 期間為需要的觀察值，預熱為額外所需的先前交易日。
@@ -16,7 +17,7 @@ REQUIREMENTS = {
 }
 
 
-def preflight(s, groups, end, periods, warmup=0, *, recursive=False, adjusted=False):
+def preflight(s, groups, end, periods, warmup=0, *, recursive=False, adjusted=False, fields=None):
     """日曆先決定視窗，不能跳過缺日。遞迴型必須檢查從初始化到期末的全部輸入。"""
     if type(periods) is not int or type(warmup) is not int or periods < 1 or warmup < 0:
         raise ValueError("期間須為正整數，預熱須為非負整數")
@@ -41,7 +42,12 @@ def preflight(s, groups, end, periods, warmup=0, *, recursive=False, adjusted=Fa
         return blocked("期間或預熱日數不足")
     n = len(days) if recursive else needed
     info.update(起日=days[-n], 檢查日數=n)
-    result = evaluate(s, groups, end, n)
+    if "欄位驗證" in s and not adjusted and groups in ([PRICE], [VOLUME]):
+        required = fields or ([CLOSE] if groups == [PRICE] else [VOLUME])
+        info["欄位組"] = required
+        result = authorization(s, required, days[-n:])
+    else:
+        result = evaluate(s, groups, end, n)
     actions = s.get("調整行情", {})
     if actions.get("狀態") == "暫停" and PRICE in groups:
         return blocked("公司行動資料不完整，無法確認跨日價格口徑")
@@ -70,6 +76,8 @@ def attach(s, audit=None):
         for key, check in audit["前置檢查"].items():
             gate = s["指標前置檢查"][key]
             gate.update(check)
+            if "欄位驗證" in s:
+                gate["欄位組"] = [CLOSE]
             gate["可查交易日"] = check["檢查日數"]
 
 

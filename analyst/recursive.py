@@ -4,8 +4,16 @@ import hashlib
 import json
 from collections import Counter
 
+from .field_quality import (
+    CATALOG,
+    CLOSE,
+    authorization,
+    evidence_reader,
+    historical_close,
+)
+from .field_quality import VERSION as FIELD_VERSION
 from .history import raw_object
-from .model import ADJUST, Problem, price_defects
+from .model import ADJUST, FIELDS, Problem, price_defects
 from .quality import PRICE, bar_pair
 from .quality import VERSION as QUALITY
 from .us import YF
@@ -39,6 +47,9 @@ def capture(s, rows, report):
     for d in days:
         r = bars.get(d, {})
         quality = s["資料品質"]["逐日"].get(d, {}).get(PRICE, {})
+        grouped = quality
+        if "欄位驗證" in s:
+            quality = authorization(s, [CLOSE], [d])
         event = events.get(d, {})
         typ = actions.get("生效日", {}).get(d)
         if (
@@ -74,6 +85,21 @@ def capture(s, rows, report):
             "原始檔": refs,
             "規則": report.get("品質規則版本", QUALITY),
         }
+        if "欄位驗證" in s:
+            result[d].update(欄位授權版本=FIELD_VERSION, 舊價格=grouped)
+            if result[d]["等級"] == "A":
+                keys = (
+                    *FIELDS,
+                    "原始檔",
+                    "資料擷取時間",
+                    "價格調整方式",
+                    "日線請求",
+                    "盤別異常",
+                    "當日分割",
+                )
+                result[d]["雙邊日線"] = {
+                    name: {k: bar[k] for k in keys if k in bar} for name, bar in pair.items() if bar
+                }
     return result
 
 
@@ -103,7 +129,7 @@ def boundary(s, current, anchor, raw):
         current[first].update(等級="D", 原因="跨視窗首日公司行動無法核實")
 
 
-def prepare(db, report, rows, raw, *, replay=False):
+def prepare(db, report, rows, raw, *, replay=False, compare=False):
     """正式輸出及離線驗收走同一條重建路徑。僅讀取本批之前的歷史。"""
     audit = {}
     contexts = {}
@@ -159,24 +185,30 @@ def prepare(db, report, rows, raw, *, replay=False):
             }
             contexts[code] = (None, {}, reason)
         else:
-            audit[code], contexts[code] = assemble(db, s, current, anchor, cutoff, intact, real)
+            audit[code], contexts[code] = assemble(
+                db, s, current, anchor, cutoff, intact, real, raw=raw
+            )
         audit[code]["前置檢查"] = {
             label: authorize(contexts[code], end, n)
             for label, n in (("EMA12", 12), ("EMA26", 26), ("MACD", 34))
         }
-        if replay and (
-            json.loads(row[1]) != current
-            or row[2] != digest([current, audit[code]])
-            or json.loads(row[5]) != audit[code]
-            or row[4] != anchor
-            or (current and not initial and not saved)
+        if (
+            replay
+            and not compare
+            and (
+                json.loads(row[1]) != current
+                or row[2] != digest([current, audit[code]])
+                or json.loads(row[5]) != audit[code]
+                or row[4] != anchor
+                or (current and not initial and not saved)
+            )
         ):
             raise Problem(code + " 遞迴輸入紀錄與本批資料不符")
         pending.append((run, code, VERSION, end, anchor, current, audit[code]))
     return audit, contexts, pending
 
 
-def assemble(db, s, current, anchor, cutoff, intact, real):
+def assemble(db, s, current, anchor, cutoff, intact, real, *, raw=None):
     code, end = s["代號"], s["指定日"]
     changes = []
     info = {"公式版本": VERSION, "固定起算日": anchor, "修訂": changes, "沿用日數": 0}
@@ -250,13 +282,27 @@ def assemble(db, s, current, anchor, cutoff, intact, real):
             diff = {
                 k: [prev[d].get(k), x]
                 for k, x in v.items()
-                if k != "原始檔" and x != prev[d].get(k)
+                if k not in ("原始檔", "雙邊日線") and x != prev[d].get(k)
             }
             if diff:
                 changes.append(
                     {"日期": d, "異動": diff, "原證據": prev[d]["原始檔"], "新證據": v["原始檔"]}
                 )
     prefix = {d: prev[d] for d in ordered if d < first}
+    # 不重設固定起算日。舊版前綴缺逐欄原證時僅能維持未授權。
+    if "欄位驗證" in s:
+        reader = evidence_reader(raw.parent, CATALOG[code], end) if raw is not None else None
+        for d, v in prefix.items():
+            if v.get("欄位授權版本") != FIELD_VERSION:
+                prefix[d] = v | {"等級": "D", "原因": "固定起算前段缺少逐欄證據，待重新驗證"}
+            elif v["等級"] == "A" and (
+                not reader or not historical_close(reader, CATALOG[code], d, v)
+            ):
+                return fail(d + " 歷史雙來源收盤原文或盤別不符")
+    else:
+        for d, v in prefix.items():
+            if "欄位授權版本" in v:
+                prefix[d] = v | v["舊價格"]
     series = prefix | period
     info.update(沿用日數=len(prefix), 輸入摘要=digest(series), 檢查日數=len(series))
     for d, v in series.items():
@@ -279,6 +325,12 @@ def authorize(context, end, minimum):
 
     if error:
         return stop(error)
+    if series and (
+        list(series) != sorted(series)
+        or next(iter(series)) != anchor
+        or next(reversed(series)) != end
+    ):
+        return stop("固定起算日、指定日或歷史排序不符")
     if len(series) < minimum:
         return stop(f"預熱不足，固定起算後至少需 {minimum} 日")
     for d, v in series.items():

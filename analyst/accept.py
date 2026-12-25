@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.4.0"
+VERSION = "0.5.0-dev.1"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -185,10 +185,13 @@ class AcceptanceResult(unittest.TestResult):
     valuation_passed = 0
     exports_passed = 0
     evidence_passed = 0
+    field_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_action_evidence."):
+        if test.id().startswith("tests.test_market_quality."):
+            self.field_passed += 1
+        elif test.id().startswith("tests.test_action_evidence."):
             self.evidence_passed += 1
         elif test.id().startswith("tests.test_exports."):
             self.exports_passed += 1
@@ -226,6 +229,7 @@ def test_worker():
         資產估值通過=result.valuation_passed,
         資產報告通過=result.exports_passed,
         公司行動證據通過=result.evidence_passed,
+        逐欄驗證通過=result.field_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -304,6 +308,14 @@ def preflight(r):
         ):
             raise replay.Missing("公司行動證據或既有回歸測試不足")
         r["測試"]["公司行動證據通過"] = evidence
+        field = stats.get("逐欄驗證通過")
+        if (
+            type(field) is not int
+            or field < 50
+            or stats["通過"] - count - trades - pricing - reports - evidence - field < 192
+        ):
+            raise replay.Missing("缺少逐欄與時段測試或舊版回歸證據")
+        r["測試"]["逐欄驗證通過"] = field
 
 
 def now():
@@ -450,6 +462,11 @@ def inspect(opts, r, temp):
         with closing(replay.read_db(temp / "market.sqlite3")) as db:
             r["跨批對照"] = replay.previous(db, root, report, rows, temp)
             r["計算一致性"] = replay.compare(db, report, rows, temp)
+    with step(r, "新舊授權隔離對照"):
+        with closing(replay.read_db(temp / "market.sqlite3")) as db:
+            r["授權對照"] = replay.authorization_delta(
+                db, report, rows, temp, replay.read_rows(folder, "公司行動")
+            )
     with step(r, "估值用行情授權核對"):
         from .portfolio.quotes import load_market
         from .readiness import preflight
