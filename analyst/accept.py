@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -177,6 +177,29 @@ def version():
     return info
 
 
+class AcceptanceResult(unittest.TestResult):
+    """報告只接收隔離案例的通過數，不讀取本機帳本。"""
+
+    portfolio_passed = 0
+    journal_passed = 0
+    valuation_passed = 0
+    exports_passed = 0
+    evidence_passed = 0
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        if test.id().startswith("tests.test_action_evidence."):
+            self.evidence_passed += 1
+        elif test.id().startswith("tests.test_exports."):
+            self.exports_passed += 1
+        elif test.id().startswith("tests.test_valuation."):
+            self.valuation_passed += 1
+        elif test.id().startswith("tests.test_journal."):
+            self.journal_passed += 1
+        elif test.id().startswith("tests.test_portfolio."):
+            self.portfolio_passed += 1
+
+
 def test_worker():
     """由隔離子程序回傳固定欄位，避免測試警示或 traceback 進入報告。"""
     sys.addaudithook(offline_guard)
@@ -185,7 +208,7 @@ def test_worker():
         suite = unittest.defaultTestLoader.discover(
             str(PROJECT / "tests"), top_level_dir=str(PROJECT)
         )
-        result = unittest.TestResult()
+        result = AcceptanceResult()
         suite.run(result)
     failed = len(result.failures) + len(result.unexpectedSuccesses)
     errors = len(result.errors)
@@ -198,6 +221,11 @@ def test_worker():
         )
     data = dict(
         總數=result.testsRun,
+        持股資料庫通過=result.portfolio_passed,
+        交易管理通過=result.journal_passed,
+        資產估值通過=result.valuation_passed,
+        資產報告通過=result.exports_passed,
+        公司行動證據通過=result.evidence_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -244,6 +272,38 @@ def preflight(r):
         )
         if stats["跳過"]:
             raise replay.Missing("測試未全部執行")
+        count = stats.get("持股資料庫通過")
+        if type(count) is not int or not 38 <= count <= stats["通過"]:
+            raise replay.Missing("缺少持股資料庫隔離測試證據")
+        trades = stats.get("交易管理通過")
+        if type(trades) is not int or trades < 56 or stats["通過"] - count - trades < 192:
+            raise replay.Missing("交易管理或既有回歸測試證據不足")
+        r["測試"]["持股資料庫通過"] = count
+        r["測試"]["交易管理通過"] = trades
+        pricing = stats.get("資產估值通過")
+        if (
+            type(pricing) is not int
+            or pricing < 61
+            or stats["通過"] - count - trades - pricing < 192
+        ):
+            raise replay.Missing("資產估值或既有回歸測試證據不足")
+        r["測試"]["資產估值通過"] = pricing
+        reports = stats.get("資產報告通過")
+        if (
+            type(reports) is not int
+            or reports < 32
+            or stats["通過"] - count - trades - pricing - reports < 192
+        ):
+            raise replay.Missing("資產報告或既有回歸測試證據不足")
+        r["測試"]["資產報告通過"] = reports
+        evidence = stats.get("公司行動證據通過")
+        if (
+            type(evidence) is not int
+            or evidence < 26
+            or stats["通過"] - count - trades - pricing - reports - evidence < 192
+        ):
+            raise replay.Missing("公司行動證據或既有回歸測試不足")
+        r["測試"]["公司行動證據通過"] = evidence
 
 
 def now():
@@ -390,6 +450,30 @@ def inspect(opts, r, temp):
         with closing(replay.read_db(temp / "market.sqlite3")) as db:
             r["跨批對照"] = replay.previous(db, root, report, rows, temp)
             r["計算一致性"] = replay.compare(db, report, rows, temp)
+    with step(r, "估值用行情授權核對"):
+        from .portfolio.quotes import load_market
+        from .readiness import preflight
+
+        market = load_market(temp, batch, TARGET)
+        for s in report["標的"]:
+            rule = preflight(s, ["價格"], TARGET, 1, 0)
+            code = s["代號"]
+            q = market.prices[code]
+            check(
+                market.coverage.get(code) == s["預期交易日"][0] and code in market.actions,
+                "公司行動原文或批次涵蓋證據不足",
+            )
+            check(
+                (q.approved(TARGET) is not None)
+                == (rule["使用"] == "允許" and s["來源"] != "yfinance"),
+                "估值用價格與授權不符",
+            )
+        check(market.fx.grade == "C" and market.fx.approved(TARGET) is None, "央行匯率限制異常")
+        r["估值授權"] = dict(
+            公司行動核對=len(market.coverage),
+            原始收盤核准=sum(q.approved(TARGET) is not None for q in market.prices.values()),
+            央行匯率="C 級限制，未換算",
+        )
     with step(r, "原始資料未變更"):
         replay.unchanged(hashes)
         if not opts.run:

@@ -229,3 +229,24 @@ data/
 *.sqlite*
 *.db
 *.log
+
+# 私人持股、匯入與備份（含誤放至專案根目錄的標準檔名）
+opening*.csv
+portfolio*.csv
+portfolio*.json
+portfolio*.bak
+*.sqlite3-*
+
+# 私人報表及副本，即使誤移到專案其他位置也不追蹤標準檔名
+資產報告*.md
+資產報告*.json
+檔案檢查碼*.json
+組合總覽*.csv
+持股總表*.csv
+交易明細*.csv
+現金分錄*.csv
+幣別彙總*.csv
+資產配置*.csv
+損益報告*.csv
+期間績效*.csv
+行情批次*.csv
