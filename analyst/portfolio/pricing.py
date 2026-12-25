@@ -7,11 +7,11 @@ from pathlib import Path
 
 from . import database as db
 from . import journal
-from .commands import display
 from .engine import CURRENCIES, amount
 from .opening import Invalid, as_of, decimal_text, require
+from .presentation import formatted, number
 from .quotes import ERRORS, load_market
-from .valuation import VERSION, period, value
+from .valuation import VERSION, native_period, period, value
 
 
 def calculate(ledger, markets, *, reserves=None):
@@ -47,6 +47,7 @@ def calculate_with_records(ledger, markets, *, reserves=None):
     )
     if len(results) > 1:
         result["期間績效"] = period(results, entries)
+        result["原幣期間績效"] = {c: native_period(results, entries, c) for c in CURRENCIES}
         result["績效批次"] = [m.batch for m in markets]
     return result, current
 
@@ -99,45 +100,57 @@ def save(ledger, result):
 
 def show(result):
     print("本機私人估值，請勿分享。金額以各標的原幣計，台幣欄位另標。")
-    print("估值日", result["日期"], "行情批次", result["行情批次"])
+    print(
+        "估值日", result["日期"], "行情批次", result["行情批次"], "原幣報告", result["原幣報告版本"]
+    )
 
-    def render(k, v):
-        if v is None:
-            return "未核准或資料不足"
-        if isinstance(v, Decimal):
-            return display(v) + ("%" if "報酬率" in k else "")
-        return str(v)
-
-    def fields(data):
-        print(
-            "　".join(
-                k + " " + render(k, v)
-                for k, v in data.items()
-                if k not in ("原始檔", "限制原因") and not isinstance(v, dict)
-            )
-        )
+    def fields(data, currency="TWD"):
+        values = []
+        for k, v in data.items():
+            if k in (
+                "原始檔",
+                "限制原因",
+                "現金股利毛額",
+                "現金股利淨額",
+                "已登錄費用",
+                "已登錄稅金",
+            ) or isinstance(v, dict):
+                continue
+            if k == "未納入原因" and not v:
+                continue
+            if k == "已實現損益" and v is None and data.get("估值授權") == "暫停":
+                text = "未核准或資料不足（暫停）"
+            elif isinstance(v, list):
+                text = "、".join(v) or "無"
+            elif k == "每美元新台幣":
+                text = "未核准" if v is None else format(v, "f")
+            elif isinstance(v, Decimal) or v is None:
+                text = formatted(k, {"幣別": currency, **data})
+            else:
+                text = str(v)
+            values.append(k + " " + text)
+        for i in range(0, len(values), 4):
+            print("　".join(values[i : i + 4]))
 
     fields({k: result[k] for k in ("匯率日", "匯率來源", "匯率等級", "匯率說明", "每美元新台幣")})
+    print("配置均按原幣。純持股分母為全部同幣持股市值，核准部位僅含已核准持股，完整配置另含現金。")
+    print("股利及含息數值只計已記錄款項，未記錄不代表沒有股利。持股成本報酬率不代表期間績效。")
+    for c, group in result["原幣彙總"].items():
+        print("原幣資產總覽", c)
+        fields(group, c)
     for code, row in result["持股"].items():
         print(code)
-        fields(
-            row
-            | {
-                "剩餘成本報酬率": "不適用"
-                if row["成本報酬狀態"] == "不適用"
-                else row["剩餘成本報酬率"]
-            }
-        )
+        if code in result["待核股利"]:
+            print("待核股利日", "、".join(result["待核股利"][code]))
+        fields(row)
         if row["限制原因"]:
             print("限制", "、".join(row["限制原因"]))
 
     def weights(items):
-        print("　".join(k + " " + render("報酬率", v) for k, v in items.items()))
+        print("　".join(k + " " + number(v, kind="百分比") for k, v in items.items()))
 
     for c, group in result["原幣彙總"].items():
-        print(c)
-        fields(group)
-        print("幣別內配置")
+        print(c, "幣別內配置（含現金）", group["完整配置狀態"])
         weights(group["原幣內比例"])
     print("持股台幣歸因，未含現金部位匯差")
     fields(result["持股台幣歸因"])
@@ -154,12 +167,21 @@ def show(result):
             )
         }
     )
+    if (
+        result["台幣資產總額"] is not None
+        and result["台幣資產總額"] == result["台幣資產總額"].to_integral_value()
+    ):
+        print("舊版核對原值　台幣資產總額", format(result["台幣資產總額"], ".0f"))
     if result["估值缺口"]:
         print("估值缺口", "、".join(result["估值缺口"]))
     for name, items in result["資產配置百分比"].items():
         print(name + "配置（全組合）")
         weights(items)
     if "期間績效" in result:
+        for native in result["原幣期間績效"].values():
+            print("原幣期間績效")
+            fields(native)
+        print("全組合台幣期間績效")
         fields(result["期間績效"])
         if result["期間績效"]["限制原因"]:
             print(result["期間績效"]["限制原因"])

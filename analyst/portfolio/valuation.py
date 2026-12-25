@@ -8,6 +8,7 @@ from .engine import CURRENCIES, Position, amount, apply_event, replay, settlemen
 from .opening import as_of, require
 
 VERSION = "0.4.0-3.1"
+NATIVE_VERSION = "0.5.0-2"
 ZERO = D(0)
 
 
@@ -240,7 +241,84 @@ def allocation(items, net):
     return {k: percent(v, net) for k, v in items.items()}
 
 
-def summarize(rows, state, market, reserves, entries):
+def native_details(group, own, charged, blocked):
+    """同幣別獨立分母。保留股數有疑義的出清列，不能視為已確認空倉。"""
+    positions = {k: r for k, r in own.items() if r["股數"] or k in blocked}
+    approved = {k: r["原幣市值"] for k, r in positions.items() if r["原幣市值"] is not None}
+    omitted = {
+        k: blocked.get(k, "缺當日核准收盤價（" + r["價格等級"] + " 級）")
+        for k, r in positions.items()
+        if k not in approved
+    }
+    subtotal = total(approved.values()) if approved else None
+    mv, nav = group["持股市值"], group["原幣淨值"]
+    pure = "不完整" if omitted else "完整" if mv else "不適用"
+    subset = "僅核准部位" if omitted and subtotal else "無核准部位" if omitted else "不適用"
+    if any(k in blocked for k in positions):
+        pure = "暫停"
+    group.update(
+        現金狀態="未知" if group["現金"] is None else "已知",
+        原幣淨值狀態="完整" if nav is not None else "不完整",
+        完整配置狀態="不完整" if nav is None else "完整" if nav else "不適用",
+        純持股配置狀態=pure,
+        核准部位配置狀態=subset,
+        持股檔數=len(positions),
+        納入檔數=len(approved),
+        僅核准部位分母=subtotal if omitted else None,
+        未納入原因=[f"{k} {reason}" for k, reason in omitted.items()],
+        成本報酬狀態="不適用"
+        if group["剩餘成本"] == 0
+        else "未知"
+        if group["持股成本報酬率"] is None
+        else "完整",
+    )
+    dividend_codes = {x.code for x in charged if x.kind == "現金股利"}
+    for code, row in own.items():
+        dividends = code in dividend_codes
+        row.update(
+            股利紀錄="未記錄"
+            if not dividends
+            else "淨額未知"
+            if row["現金股利淨額"] is None
+            else "已記錄",
+            已記錄現金股利=row["現金股利淨額"] if dividends else None,
+            估值授權="暫停"
+            if code in blocked
+            else "已出清"
+            if not row["股數"]
+            else "已核准"
+            if code in approved
+            else "未核准",
+            純持股百分點=percent(approved.get(code), mv),
+            核准部位百分點=percent(approved.get(code), group["僅核准部位分母"]),
+            完整配置百分點=group["原幣內比例"][code] if code in positions else None,
+            未納入原因=omitted.get(code),
+        )
+    dividends = [r["已記錄現金股利"] for r in own.values() if r["股利紀錄"] != "未記錄"]
+    group.update(
+        已記錄現金股利=total(dividends) if dividends else None,
+        股利紀錄="未記錄" if not dividends else "淨額未知" if None in dividends else "已記錄",
+    )
+    for name, attr, kinds in (
+        ("費用", "fee", ("買入", "賣出", "現金增資", "現金股利", "換匯")),
+        ("稅金", "tax", ("買入", "賣出", "現金股利")),
+    ):
+        amounts = [amount(getattr(x, attr)) for x in charged if x.kind in kinds]
+        known = [a for a in amounts if a is not None]
+        group["已登錄" + name] = total(amounts)
+        group["已知" + name] = total(known) if known else None
+        group[name + "狀態"] = (
+            "無適用紀錄"
+            if not amounts
+            else "未知"
+            if not known
+            else "部分已知"
+            if len(known) < len(amounts)
+            else "完整"
+        )
+
+
+def summarize(rows, state, market, reserves, entries, blocked):
     rate = market.fx.approved(market.day) if market.fx else None
     buckets = {}
     for c in CURRENCIES:
@@ -261,14 +339,6 @@ def summarize(rows, state, market, reserves, entries):
         )
         charged = [x for x in entries if x.currency == c]
         buckets[c] = dict(
-            已登錄費用=total(
-                amount(x.fee)
-                for x in charged
-                if x.kind in ("買入", "賣出", "現金增資", "現金股利", "換匯")
-            ),
-            已登錄稅金=total(
-                amount(x.tax) for x in charged if x.kind in ("買入", "賣出", "現金股利")
-            ),
             持股市值=total(mv.values()),
             現金=cash,
             預留=reserved,
@@ -280,6 +350,7 @@ def summarize(rows, state, market, reserves, entries):
         for name in ("剩餘成本", "已實現損益", "未實現損益", "現金股利淨額", "原幣含息損益"):
             buckets[c][name] = total(r[name] for r in own.values())
         buckets[c]["持股成本報酬率"] = percent(buckets[c]["未實現損益"], buckets[c]["剩餘成本"])
+        native_details(buckets[c], own, charged, blocked)
     currencies = {k: v["台幣淨值"] for k, v in buckets.items()}
     net = total(currencies.values())
     cash = {"TWD": state.cash["TWD"], "USD": convert(state.cash["USD"], rate)}
@@ -339,11 +410,30 @@ def value(opening, lots, entries, catalog, market, *, reserves=None):
             if issue:
                 blocked[code] = issue
             rows[code] = line(code, p, traces[code], state, market, catalog[code], issue)
+        # 除息日不等於入帳日。沒有同標的現金股利紀錄時，不推估入帳金額。
+        pending = {}
+        for code, trace in traces.items():
+            if code in blocked:
+                continue
+            dates = [
+                d
+                for d, kind, *_ in market.actions.get(code, ())
+                if kind in ("息", "權息") and any(a < d <= b for a, b in trace.held)
+            ]
+            # 僅篩查明顯缺件。一筆入帳不可抵消多次除息，日期本身也不是收款憑證。
+            recorded = [x.day for x in entries if x.code == code and x.kind == "現金股利"]
+            if any(
+                sum(day >= d for day in recorded) < sum(day >= d for day in dates) for d in dates
+            ):
+                pending[code] = dates
+                rows[code]["限制原因"].append("除息及入帳紀錄待核，股利僅列已記錄金額")
         fx = market.fx
         return dict(
+            待核股利=pending,
             日期=market.day,
             行情批次=market.batch,
             估值版本=VERSION,
+            原幣報告版本=NATIVE_VERSION,
             匯率日=fx.day if fx else None,
             匯率來源=fx.source if fx else None,
             匯率等級=fx.grade if fx else "D",
@@ -352,7 +442,7 @@ def value(opening, lots, entries, catalog, market, *, reserves=None):
             每美元新台幣=fx.approved(market.day) if fx else None,
             持股=rows,
             公司行動限制=blocked,
-            **summarize(rows, state, market, reserves or {}, entries),
+            **summarize(rows, state, market, reserves or {}, entries, blocked),
         )
 
 
@@ -369,27 +459,8 @@ def period(points, entries):
                 flows.append(convert(signed, D(1) if x.currency == "TWD" else amount(x.fx)))
         external = total(flows)
         nav = [p["台幣資產總額"] for p in points]
-        profit = diff(diff(nav[-1], nav[0]), external)
-        reason = ""
-        rate = None
-        # 任何指定分段存在股數疑義，不能只用首尾淨值宣告完整。
         blocked = [p["日期"] + " " + code for p in points for code in p.get("公司行動限制", {})]
-        if blocked:
-            profit = None
-            reason = "持有期間公司行動證據或憑證不足，暫停期間績效（" + "、".join(blocked) + "）"
-        elif external is None:
-            reason = "外部流量缺實際匯率"
-        elif profit is None:
-            reason = "期初或期末淨值不完整"
-        elif flows:
-            reason = "存提前後分段淨值不足，僅列扣除外部流量後的損益"
-        elif any(v is None or v <= 0 for v in nav[:-1]):
-            reason = "分段期初淨值缺漏或非正數"
-        else:
-            factor = D(1)
-            for left, right in zip(nav, nav[1:]):
-                factor *= right / left
-            rate = (factor - 1) * 100
+        profit, rate, reason = performance(nav, flows, external, blocked)
         return dict(
             起日=dates[0],
             迄日=dates[-1],
@@ -399,4 +470,82 @@ def period(points, entries):
             期間台幣損益=profit,
             時間加權報酬率=rate,
             限制原因=reason,
+        )
+
+
+def performance(nav, flows, external, blocked):
+    """全組合與原幣共用原有收盤至收盤公式，呼叫端已選定同一計價單位。"""
+    profit = diff(diff(nav[-1], nav[0]), external)
+    reason = ""
+    rate = None
+    # 任何指定分段存在股數疑義，不能只用首尾淨值宣告完整。
+    if blocked:
+        profit = None
+        reason = "持有期間公司行動證據或憑證不足，暫停期間績效（" + "、".join(blocked) + "）"
+    elif external is None:
+        reason = "外部流量缺實際匯率"
+    elif profit is None:
+        reason = "期初或期末淨值不完整"
+    elif flows:
+        reason = "存提前後分段淨值不足，僅列扣除外部流量後的損益"
+    elif any(v is None or v <= 0 for v in nav[:-1]):
+        reason = "分段期初淨值缺漏或非正數"
+    else:
+        factor = D(1)
+        for left, right in zip(nav, nav[1:]):
+            factor *= right / left
+        rate = (factor - 1) * 100
+    return profit, rate, reason
+
+
+def native_period(points, entries, currency):
+    """只取本幣淨值與存提。換匯跨越兩個原幣池，不把換入款當績效。"""
+    dates = [p["日期"] for p in points]
+    require(
+        currency in CURRENCIES and len(points) >= 2 and dates == sorted(set(dates)),
+        "原幣或期間日期不符",
+    )
+    with localcontext() as ctx:
+        ctx.prec = 80
+        window = [x for x in entries if dates[0] < x.day <= dates[-1]]
+        flows = [
+            amount(x.amount) if x.kind == "存入" or x.amount is None else -D(x.amount)
+            for x in window
+            if x.kind in ("存入", "提領") and x.currency == currency
+        ]
+        external = total(flows)
+        nav = [p["原幣彙總"][currency]["原幣淨值"] for p in points]
+        blocked = [
+            p["日期"] + " " + code
+            for p in points
+            for code in p["公司行動限制"]
+            if p["持股"][code]["幣別"] == currency
+        ]
+        pending = {
+            code for code in points[-1]["待核股利"] if points[-1]["持股"][code]["幣別"] == currency
+        }
+        profit, rate, reason = performance(nav, flows, external, blocked)
+        if not blocked:
+            if external is None:
+                profit = rate = None
+                reason = "本幣存提金額未知"
+            elif any(x.kind == "換匯" for x in window):
+                profit = rate = None
+                reason = "期間含換匯，未核定原幣分段流量口徑"
+            elif pending:
+                profit = rate = None
+                reason = "除息後未見對應入帳，股利待核對（" + "、".join(sorted(pending)) + "）"
+        return dict(
+            起日=dates[0],
+            迄日=dates[-1],
+            幣別=currency,
+            期初原幣淨值=nav[0],
+            期末原幣淨值=nav[-1],
+            外部原幣淨流入=external,
+            原幣期間損益=profit,
+            原幣時間加權報酬率=rate,
+            期間股利紀錄="已記錄"
+            if any(x.kind == "現金股利" and x.currency == currency for x in window)
+            else "未記錄",
+            原幣績效限制=reason,
         )

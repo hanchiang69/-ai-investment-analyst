@@ -15,7 +15,7 @@ from . import database as db
 from . import valuation
 from .opening import Invalid, require
 from .pricing import inputs
-from .statements import COLUMNS, FORMAT, MODES, build, markdown
+from .statements import COLUMNS, MODES, build, columns_for, markdown
 
 JSON = "資產報告.json"
 SQL = "資產報告.sqlite3"
@@ -65,15 +65,15 @@ def csv_value(v):
     return v
 
 
-def lines(name, rows):
-    yield list(COLUMNS[name])
+def lines(name, rows, columns=COLUMNS):
+    yield list(columns[name])
     for row in rows:
-        yield [csv_value(row[k]) for k in COLUMNS[name]]
+        yield [csv_value(row[k]) for k in columns[name]]
 
 
-def schema(name):
+def schema(name, columns=COLUMNS):
     # SQL 名稱只能來自固定欄位表。文字保存十進位精度及前導零。
-    spec = ",".join(f'"{k}" TEXT' for k in COLUMNS[name])
+    spec = ",".join(f'"{k}" TEXT' for k in columns[name])
     return f'CREATE TABLE "{name}" ({spec})'
 
 
@@ -87,17 +87,18 @@ def read_json(path):
 
 
 def write_files(folder, tables):
+    spec = columns_for(tables)
     with (folder / JSON).open("x", encoding="utf-8", newline="") as f:
         json.dump(tables, f, ensure_ascii=False, indent=2, allow_nan=False)
     with (folder / MD).open("x", encoding="utf-8-sig", newline="") as f:
         f.write(markdown(tables))
     with db.fresh(folder / SQL) as conn, db.transaction(conn, write=True):
         conn.execute(f"PRAGMA application_id={APP_ID}")
-        for name, columns in COLUMNS.items():
+        for name, columns in spec.items():
             rows = tables[name]
             with (folder / (name + ".csv")).open("x", encoding="utf-8-sig", newline="") as f:
-                csv.writer(f, quoting=csv.QUOTE_ALL).writerows(lines(name, rows))
-            conn.execute(schema(name))
+                csv.writer(f, quoting=csv.QUOTE_ALL).writerows(lines(name, rows, spec))
+            conn.execute(schema(name, spec))
             bind = ",".join("?" for _ in columns)
             conn.executemany(
                 f'INSERT INTO "{name}" VALUES ({bind})', ([row[k] for k in columns] for row in rows)
@@ -116,12 +117,11 @@ def verify_files(folder, mode, expected=None):
     require(hashes == {name: digest(folder / name) for name in FILES}, "報告檔案完整性檢查失敗")
     tables = read_json(folder / JSON)
     require(isinstance(tables, dict) and set(tables) == set(COLUMNS), "報表清單不符")
+    spec = columns_for(tables)
     if expected is not None:
         require(expected == tables, "報告與帳本重播結果不符")
     require(
-        len(tables["組合總覽"]) == 1
-        and tables["組合總覽"][0]["報告格式"] == FORMAT
-        and tables["組合總覽"][0]["帳本模式"] == MODES[mode],
+        len(tables["組合總覽"]) == 1 and tables["組合總覽"][0]["帳本模式"] == MODES[mode],
         "報告版本或帳本模式不符",
     )
     with closing(db.connect(folder / SQL)) as conn:
@@ -132,10 +132,10 @@ def verify_files(folder, mode, expected=None):
         )
         require(
             set(conn.execute("SELECT type,name,sql FROM sqlite_master"))
-            == {("table", name, schema(name)) for name in COLUMNS},
+            == {("table", name, schema(name, spec)) for name in spec},
             "報告資料庫結構異常",
         )
-        for name, columns in COLUMNS.items():
+        for name, columns in spec.items():
             rows = tables[name]
             require(
                 isinstance(rows, list)
@@ -155,7 +155,8 @@ def verify_files(folder, mode, expected=None):
             )
             with (folder / (name + ".csv")).open(encoding="utf-8-sig", newline="") as f:
                 require(
-                    list(csv.reader(f, strict=True)) == list(lines(name, rows)), "CSV 與 JSON 不符"
+                    list(csv.reader(f, strict=True)) == list(lines(name, rows, spec)),
+                    "CSV 與 JSON 不符",
                 )
     require((folder / MD).read_bytes() == markdown(tables).encode("utf-8-sig"), "資產報告摘要不符")
     return tables["組合總覽"][0]["估值版本"]

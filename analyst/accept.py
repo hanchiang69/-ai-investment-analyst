@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.5.0-dev.1"
+VERSION = "0.5.0-dev.2"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -186,10 +186,13 @@ class AcceptanceResult(unittest.TestResult):
     exports_passed = 0
     evidence_passed = 0
     field_passed = 0
+    native_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_market_quality."):
+        if test.id().startswith("tests.test_native."):
+            self.native_passed += 1
+        elif test.id().startswith("tests.test_market_quality."):
             self.field_passed += 1
         elif test.id().startswith("tests.test_action_evidence."):
             self.evidence_passed += 1
@@ -230,6 +233,7 @@ def test_worker():
         資產報告通過=result.exports_passed,
         公司行動證據通過=result.evidence_passed,
         逐欄驗證通過=result.field_passed,
+        原幣報告通過=result.native_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -316,6 +320,11 @@ def preflight(r):
         ):
             raise replay.Missing("缺少逐欄與時段測試或舊版回歸證據")
         r["測試"]["逐欄驗證通過"] = field
+        native = stats.get("原幣報告通過")
+        original = stats["通過"] - count - trades - pricing - reports - evidence - field
+        if type(native) is not int or native < 14 or original - native < 192:
+            raise replay.Missing("缺少原幣報告或既有回歸測試證據")
+        r["測試"]["原幣報告通過"] = native
 
 
 def now():

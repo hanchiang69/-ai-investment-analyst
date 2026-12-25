@@ -8,6 +8,7 @@ from .database import check_file
 from .engine import OPTIONS, Entry
 from .journal import active
 from .opening import Invalid, require
+from .presentation import number
 
 LABELS = {
     "ref": "識別碼",
@@ -67,14 +68,6 @@ def prompt():
     return parse(data)
 
 
-def display(v):
-    if v is None:
-        return "未知"
-    if v.as_tuple().exponent < -12:
-        return "約" + format(v, ".12f")
-    return format(v, "f")
-
-
 def print_state(state, catalog):
     print("私人交易重播，原幣計價，請勿分享。")
     print("僅列帳面試算，未核對公司行動原文。請用 value 查看經證據核對的損益與限制。")
@@ -83,18 +76,18 @@ def print_state(state, catalog):
         print(
             code,
             catalog[code].currency,
-            display(p.quantity),
+            number(p.quantity, kind="股數"),
             p.status,
-            display(p.cost),
-            display(p.average) if p.quantity else "N/A",
-            display(p.realized),
+            number(p.cost, catalog[code].currency),
+            number(p.average, catalog[code].currency, "平均成本") if p.quantity else "N/A",
+            number(p.realized, catalog[code].currency),
         )
     for c, v in state.cash.items():
-        print(c, "餘額", display(v), "外部淨流入", display(state.external[c]))
+        print(c, "餘額", number(v, c), "外部淨流入", number(state.external[c], c))
     for code, net in sorted(state.dividends.items()):
-        print(code, catalog[code].currency, "現金股利淨收入", display(net))
+        print(code, catalog[code].currency, "現金股利淨收入", number(net, catalog[code].currency))
     for ref, profit in state.sales.items():
-        print("賣出識別碼", ref, "原幣實現損益", display(profit))
+        print("賣出識別碼", ref, "原幣實現損益", number(profit, currency=None))
     for warning in sorted(state.warnings):
         print("提醒　" + warning)
 
@@ -125,9 +118,18 @@ def run(ledger, action, options):
                 r.stamp,
                 r.reason,
             )
-            print(
-                "　".join(f"{LABELS[k]}={v}" for k, v in asdict(r.entry).items() if v is not None)
-            )
+            values = []
+            for k, v in asdict(r.entry).items():
+                if v is None:
+                    continue
+                if k in ("amount", "net", "fee", "tax"):
+                    v = number(v, r.entry.currency)
+                elif k == "received":
+                    v = number(v, "USD" if r.entry.currency == "TWD" else "TWD")
+                elif k in ("quantity", "price"):
+                    v = number(v, kind="股數" if k == "quantity" else "股價")
+                values.append(f"{LABELS[k]}={v}")
+            print("　".join(values))
         return
     if action == "event-template":
         path = ledger.private("portfolio-events.csv")

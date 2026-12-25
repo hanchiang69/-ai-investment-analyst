@@ -291,11 +291,19 @@ def summary(r):
             lines.append(f"公司行動證據　虛構回歸測試通過 {t['公司行動證據通過']} 項（已含於總數）")
         if "逐欄驗證通過" in t:
             lines.append(f"逐欄與時段　隔離測試通過 {t['逐欄驗證通過']} 項（已含於總數）")
+        if "原幣報告通過" in t:
+            lines.append(
+                f"原幣配置與報告　虛構資料通過 {t['原幣報告通過']} 項（已含於總數，未使用私人帳本）"
+            )
     if "授權對照" in r:
         a = r["授權對照"]
         lines.append(
             f"逐欄版 {a['版本']}　{a['模式']}。比較 {a['比較項數']} 項，差異 {len(a['差異'])} 項。"
         )
+        if "缺請求轉限制" in a:
+            lines.append(
+                f"代號與用途無重複。缺指定日正規盤請求證據轉 C 級限制 {a['缺請求轉限制']} 項，其他差異 {a['其他差異']} 項。"
+            )
         for code, item in a["標的"].items():
             lines.append(
                 f"- {code}　指定日 OHLCV {item['五欄']}，共同檢查 {item['共同檢查']}，"

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .database import Ledger, check_file, latest
 from .opening import HEADER, Invalid, as_of, basis, read_csv, require
+from .presentation import number
 from .schema import VERSION
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -93,14 +94,14 @@ def view(ledger, revision):
             x.code,
             asset.name,
             asset.exchange,
-            x.quantity,
-            x.avg_cost or "未知",
+            number(x.quantity, x.currency, "股數"),
+            number(x.avg_cost, x.currency, "平均成本"),
             x.currency,
             x.source,
             x.lot or "—",
             x.fx or "未知",
-            x.fee or "未知",
-            x.tax or "未知",
+            number(x.fee, x.currency),
+            number(x.tax, x.currency),
             totals[x.code].status,
         )
 

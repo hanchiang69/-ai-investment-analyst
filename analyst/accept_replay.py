@@ -425,7 +425,27 @@ def authorization_delta(db, report, rows, root, exported):
             收盤=s["收盤授權"]["使用"],
             缺請求日數=s["欄位驗證"].get("美股時段", {}).get("缺請求日數", 0),
         )
+    # 只列可由該用途必要的指定日共同檢查直接解釋的限制，其他差異留待逐項複核。
+    pairs = {(r["代號"], r["用途"]) for r in delta["差異"]}
+    check(len(pairs) == len(delta["差異"]), "重複的授權差異")
+    eligible = {(v["股票代號"], v["指標"]) for v in report["技術指標"]}
+    eligible.update((code, "收盤估值") for code in summary)
+    check(pairs <= eligible, "授權對照用途不符")
+    missing = {
+        s["代號"]
+        for s in shadow["標的"]
+        if s["欄位驗證"]["逐日"][TARGET]["共同檢查"]["原因"] == "缺原始正規盤請求紀錄，待確認"
+    }
+    explained = sum(
+        x["代號"] in missing
+        and x["新等級"] == "C"
+        and x["新使用"] == "限制"
+        and x["舊等級"] in ("A", "B")
+        for x in delta["差異"]
+    )
     return dict(
+        缺請求轉限制=explained,
+        其他差異=len(pairs) - explained,
         版本=fq.VERSION,
         模式="逐欄批次" if modern else "舊批次隔離重驗，不回寫",
         標的=summary,
