@@ -196,7 +196,7 @@ def inputs(project, args, *, allow_save=False):
     earlier = []
     while options:
         k = options.pop(0)
-        if (k == "--reserve" or (k == "--save" and allow_save)) and k not in flags:
+        if (k in ("--reserve", "--fees") or (k == "--save" and allow_save)) and k not in flags:
             flags.add(k)
         elif k == "--start" and len(options) >= 2:
             earlier.append((options.pop(0), options.pop(0)))
@@ -231,3 +231,7 @@ def run(ledger, project, args):
     if "--save" in flags:
         print("已保存私人估值快照，版本", save(ledger, result))
     show(result)
+    if "--fees" in flags:
+        from . import fee_report
+
+        fee_report.show(result, fee_report.load(project, ledger.mode))

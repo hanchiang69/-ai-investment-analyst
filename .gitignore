@@ -250,3 +250,6 @@ portfolio*.bak
 損益報告*.csv
 期間績效*.csv
 行情批次*.csv
+
+# 私人費率及備份
+fees-*.local.json*

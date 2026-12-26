@@ -4,6 +4,7 @@ from decimal import Decimal, localcontext
 
 from ..quality import VERSION as QUALITY
 from . import database as db
+from . import fee_report
 from .engine import RULES, postings
 from .opening import require
 from .presentation import formatted as render
@@ -39,6 +40,9 @@ EXTRA = {
 COLUMNS = {k: v + tuple(EXTRA.get(k, "").split()) for k, v in LEGACY_COLUMNS.items()}
 
 
+FEE_COLUMNS = {k: v + tuple(fee_report.EXTRA.get(k, "").split()) for k, v in COLUMNS.items()}
+
+
 def columns_for(tables):
     summary = tables["組合總覽"]
     require(
@@ -46,6 +50,8 @@ def columns_for(tables):
         "報告總覽不符",
     )
     version = summary[0].get("報告格式")
+    if version == fee_report.FORMAT:
+        return FEE_COLUMNS
     require(version in (LEGACY, FORMAT), "不支援的報告格式")
     return LEGACY_COLUMNS if version == LEGACY else COLUMNS
 
@@ -104,7 +110,7 @@ def allocations(r):
             yield row("幣別內", "持股及現金", key, currency, val, group["原幣淨值"], pct)
 
 
-def build(ledger, markets, *, reserves=None):
+def build(ledger, markets, *, reserves=None, fee_config=None):
     r, records = calculate_with_records(ledger, markets, reserves=reserves)
     tables = {name: [] for name in COLUMNS}
 
@@ -188,6 +194,8 @@ def build(ledger, markets, *, reserves=None):
                 匯率等級=m.fx.grade if m.fx else "D",
             ),
         )
+    if fee_config is not None:
+        fee_report.attach(tables, fee_config)
     return tables
 
 
@@ -196,7 +204,7 @@ def markdown(tables):
     import html
     import re
 
-    modern = columns_for(tables) is COLUMNS
+    modern = columns_for(tables) is not LEGACY_COLUMNS
 
     def text(v):
         if v is None:
@@ -271,6 +279,8 @@ def markdown(tables):
             return
 
         def formatted(k, item):
+            if k in fee_report.AMOUNTS.split() + [fee_report.RATE, "已完成預估損益小計"]:
+                return fee_report.display(k, item)
             if modern and (
                 k in amounts.split() or k in percent.split() or k in ("股數", "股票股利股數")
             ):
@@ -339,6 +349,33 @@ def markdown(tables):
             title="原幣期間績效",
             rows=native,
         )
+        if columns_for(tables) is FEE_COLUMNS:
+            lines += [
+                f"**預估賣出**　模型 {get('費用模型')}　方案 {get('費率方案')}　{get('估值日')}",
+                "",
+                get("計算假設"),
+                "",
+                "費率與委託明細保存在組合總覽及持股總表的結構化欄位。小計僅含損益可確認的部位。",
+                "",
+            ]
+            section("持股總表", "代號 幣別 適用規則 預估狀態 預估限制", title="費率適用期間與缺項")
+            for name, identity, scope in (
+                ("持股總表", "代號 幣別", "持股"),
+                ("幣別彙總", "幣別", "原幣"),
+            ):
+                section(
+                    name,
+                    f"{identity} {fee_report.AMOUNTS} {fee_report.RATE} 預估狀態",
+                    fee_report.AMOUNTS,
+                    fee_report.RATE,
+                    title=scope + "預估賣出費稅及損益",
+                )
+            section(
+                "幣別彙總",
+                "幣別 預估完成檔數 已完成預估損益小計 未完成預估原因",
+                "已完成預估損益小計",
+                title="預估範圍",
+            )
         lines += ["## 全組合台幣核對", ""]
     lines.extend(overview)
     section(

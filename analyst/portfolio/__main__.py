@@ -29,6 +29,7 @@ python -m analyst.portfolio 操作 --real 或 --simulation
   balances    私人原幣重播，可另加 --date YYYY-MM-DD
   value       私人估值 --date 日期 --run 批次 [--data-dir 行情目錄]
               可加 --start 起日 起始批次、--reserve 輸入預留、--save 存衍生快照
+              加 --fees 顯示原幣預估賣出費用與損益，不入帳
   export      匯出私人資產報告，參數同 value，不能加 --save
   verify-export  核對同模式的報告，後接匯出批號，不讀帳本
   backup      建立本機備份
