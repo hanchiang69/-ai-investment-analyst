@@ -20,7 +20,7 @@ from . import accept_report as output
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.5.0-dev.4"
+VERSION = "0.5.0-dev.5"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
@@ -189,10 +189,13 @@ class AcceptanceResult(unittest.TestResult):
     native_passed = 0
     updates_passed = 0
     fees_passed = 0
+    audit_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_fees."):
+        if test.id().startswith("tests.test_audit."):
+            self.audit_passed += 1
+        elif test.id().startswith("tests.test_fees."):
             self.fees_passed += 1
         elif test.id().startswith("tests.test_updates."):
             self.updates_passed += 1
@@ -242,6 +245,7 @@ def test_worker():
         原幣報告通過=result.native_passed,
         更新效率通過=result.updates_passed,
         費用模型通過=result.fees_passed,
+        整合審查通過=result.audit_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -334,11 +338,7 @@ def preflight(r):
             raise replay.Missing("缺少原幣報告或既有回歸測試證據")
         r["測試"]["原幣報告通過"] = native
         efficiency = stats.get("更新效率通過")
-        if (
-            type(efficiency) is not int
-            or efficiency < 30
-            or original - native - efficiency < 192
-        ):
+        if type(efficiency) is not int or efficiency < 30 or original - native - efficiency < 192:
             raise replay.Missing("缺少行情更新或既有回歸證據")
         r["測試"]["更新效率通過"] = efficiency
         fees = stats.get("費用模型通過")
@@ -350,6 +350,15 @@ def preflight(r):
         ):
             raise replay.Missing("缺少費用模型或既有回歸證據")
         r["測試"]["費用模型通過"] = fees
+        audit = stats.get("整合審查通過")
+        if (
+            type(audit) is not int
+            or audit < 20
+            or stats["通過"] - audit < 565
+            or original - native - efficiency - fees - audit < 192
+        ):
+            raise replay.Missing("缺少整合審查或既有回歸證據")
+        r["測試"]["整合審查通過"] = audit
 
 
 def now():
@@ -515,13 +524,22 @@ def inspect(opts, r, temp):
                 "公司行動原文或批次涵蓋證據不足",
             )
             check(
-                (q.approved(TARGET) is not None)
+                (code in market.original_approved)
                 == (rule["使用"] == "允許" and s["來源"] != "yfinance"),
                 "估值用價格與授權不符",
+            )
+            check(
+                (q.approved(TARGET) is not None)
+                == (
+                    code in market.original_approved
+                    and (s["交易所"] == "TWSE" or r["授權對照"]["標的"][code]["收盤"] == "允許")
+                ),
+                "現行估值與批次原判定、逐欄隔離核對不符",
             )
         check(market.fx.grade == "C" and market.fx.approved(TARGET) is None, "央行匯率限制異常")
         r["估值授權"] = dict(
             公司行動核對=len(market.coverage),
+            原批次核准=len(market.original_approved),
             原始收盤核准=sum(q.approved(TARGET) is not None for q in market.prices.values()),
             央行匯率="C 級限制，未換算",
         )

@@ -88,6 +88,8 @@ def regular_bar(d, captured, stamp=None, metadata=None):
         if not start.timestamp() <= stamp < end.timestamp():
             return "時間戳不在正規盤"
         last = meta.get("regularMarketTime")
+        if last is not None and last > captured.timestamp():
+            return "正規盤成交時間晚於擷取時間"
         if (same_day and last is None) or (last is not None and last < end.timestamp()):
             return "供應商正規盤尚未完成"
         period = meta.get("currentTradingPeriod", {}).get("regular")
@@ -106,12 +108,15 @@ def observed(rows, source, obj):
         meta = obj["meta"]
         stamp = None
         if source == TD:
-            meta = meta | obj["values"][i]
-            if meta.get("adjust", "none") != "none":
+            entry = obj["values"][i]
+            if any(part.get("adjust", "none") != "none" for part in (meta, entry)):
                 raise ValueError("日線調整口徑不符")
         else:
             stamp = obj["timestamp"][i]
         issue = regular_bar(d, datetime.fromisoformat(ref["資料擷取時間"]), stamp, meta)
+        if source == TD and not issue:
+            # 全域及逐列明示的限制皆有效，後者不得抹去前者。
+            issue = regular_bar(d, datetime.fromisoformat(ref["資料擷取時間"]), metadata=entry)
         contract = "1day/none/prepost=false" if source == TD else "1d/quote/prepost=false"
         captured.append((d, values, ref | {"日線請求": contract, "盤別異常": issue}))
     return captured

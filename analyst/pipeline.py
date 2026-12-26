@@ -416,7 +416,7 @@ class Pipeline:
         if self.update:
             if self.history is not None or self.update is not self.c.update:
                 raise Problem("每批更新須建立獨立流程")
-            self.history = HistoryCheck(self.c.directory)
+            self.history = HistoryCheck(self.c.directory, self.now)
         for tw, zone in ((True, TW), (False, US)):
             if tw and us_only:
                 continue

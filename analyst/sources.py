@@ -249,10 +249,17 @@ class Client:
                                 metric["下載筆數"] += count
                             except (KeyError, IndexError, TypeError, ValueError):
                                 metric["筆數不明回應"] += 1
-                            if a.tw or (
+                            regular = (
                                 params.get("interval") == "1d"
                                 and params.get("includePrePost") is False
+                            )
+                            if regular and (
+                                a.tw
+                                or set(str(params.get("events", "")).split(","))
+                                == {"div", "splits", "capitalGains"}
                             ):
+                                if not a.tw:
+                                    ref["公司行動請求"] = "div,splits,capitalGains"
                                 responses.append((response, ref))
                     # 保留 yfinance 自身的錯誤回應處理，不保存驗證請求內容。
                     return response

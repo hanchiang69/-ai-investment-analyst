@@ -33,7 +33,7 @@ def cross_check(days, candidates, target):
                 entry[name] = {
                     k: row[k] for k in (*FIELDS, "原始檔", "資料擷取時間", "價格調整方式", "異常")
                 }
-                for key in ("日線請求", "盤別異常"):
+                for key in ("日線請求", "盤別異常", "公司行動請求"):
                     if key in row:
                         entry[name][key] = row[key]
                 if row.get("當日分割"):

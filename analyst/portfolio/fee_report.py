@@ -70,7 +70,7 @@ def snapshot(config, rows):
     return result
 
 
-def holding(config, day, row):
+def holding(config, day, row, model):
     out = dict.fromkeys(EXTRA["持股總表"].split())
     if row["估值授權"] == "已出清" and D(row["股數"]) == 0:
         return out | dict(預估狀態="不適用", 預估限制="已出清")
@@ -100,6 +100,7 @@ def holding(config, day, row):
         currency=row["幣別"],
         kind=row["類型"],
         day=day,
+        _model=model,
         holding=q,
         cost=basis,
         quantity=q,
@@ -154,13 +155,15 @@ def attach(tables, config, *, check=False):
             row.update(extra)
 
     top = tables["組合總覽"][0]
+    model = top["費用模型"] if check else fees.MODEL
+    require(model in (fees.MODEL, fees.LEGACY_MODEL), "預估費用模型版本不符")
     rows = tables["持股總表"]
     config = snapshot(config, rows)
     put(
         top,
         dict(
             報告格式=FORMAT,
-            費用模型=fees.MODEL,
+            費用模型=model,
             費率方案=config if isinstance(config, str) else config["方案"],
             費率設定=encode(config),
             計算假設=ASSUMPTION,
@@ -176,7 +179,7 @@ def attach(tables, config, *, check=False):
             "部位或幣別不符",
         )
         for p in rows:
-            put(p, holding(config, top["估值日"], p))
+            put(p, holding(config, top["估值日"], p, model))
         for g in groups:
             put(g, summary([p for p in rows if p["幣別"] == g["幣別"]]))
 

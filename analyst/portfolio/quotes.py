@@ -9,7 +9,7 @@ from decimal import Decimal as D
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import field_quality, quality
+from .. import field_quality, quality, sessions
 from ..adjustments import DIVIDEND, SPLIT, tw_events, us_events
 from ..history import raw_object
 from ..model import ADJUST, FIELDS, TW, Problem, prices
@@ -132,6 +132,30 @@ def us_coverage(root, asset, days, daily):
         ]
         require(len(actual) == len(set(actual)) and expected <= set(actual), "美股公司行動涵蓋不足")
         require(isinstance(result.get("events", {}), dict), "美股公司行動格式異常")
+        for d, stamp in zip(actual, result["timestamp"], strict=True):
+            if d not in expected:
+                continue
+            ref = daily[d][YF]
+            captured = datetime.fromisoformat(ref["資料擷取時間"])
+            # 舊事件查詢不一定含當日收盤進度。事件只確認時段及涵蓋，
+            # 估值價另由 regular_bar 逐筆核實正式發布，不能由此授權。
+            times = sessions.session(d)
+            require(
+                times
+                and times[0].timestamp() <= stamp < times[1].timestamp()
+                and captured.tzinfo is not None
+                and captured >= times[1]
+                and result["meta"].get("session") in (None, "regular", "REGULAR")
+                and all(
+                    result["meta"].get(k) in (None, False, "false")
+                    for k in ("includePrePost", "prepost")
+                )
+                and all(result["meta"].get(k, True) is True for k in ("is_final", "isFinal"))
+                and ("公司行動請求" not in ref or ref["公司行動請求"] == "div,splits,capitalGains")
+                and not ref.get("盤別異常")
+                and ref.get("日線請求") in (None, "1d/quote/prepost=false"),
+                "公司行動涵蓋缺正規盤日線",
+            )
 
 
 def actions(root, db, report, exported, asset, day):
@@ -306,6 +330,7 @@ def load_market(root, batch, day):
         "批次、品質版本或日期不符",
     )
     quotes, events, coverage = {}, {}, {}
+    original = set()
     path = root / "market.sqlite3"
     check_file(path)
     with closing(connect(path)) as db:
@@ -331,8 +356,21 @@ def load_market(root, batch, day):
                 # 不填入空序列。原本已限制的報價亦不可藉此取得授權。
                 if quotes[code].approved(day) is not None:
                     quotes[code] = Quote(day, "未核准", "D", None, "公司行動證據不足")
+            if quotes[code].approved(day) is None:
+                continue
+            original.add(code)
+            if not asset.tw and not field_quality.enabled(report):
+                # 只取原核准與現行逐欄核准的交集。重播仍保留批次當時的原判定。
+                try:
+                    s = unique(x for x in report["標的"] if x["代號"] == code)
+                    rebuilt = field_quality.build(root, db, report, s, bars, exported)
+                    gate = field_quality.close_gate(s | {"欄位驗證": rebuilt})
+                    if gate["使用"] != "允許":
+                        quotes[code] = Quote(day, s["來源"], gate["等級"], None, gate["原因"])
+                except ERRORS:
+                    quotes[code] = Quote(day, "未核准", "D", None, "舊批次缺逐欄驗證證據")
         try:
             fx = exchange(root, db, report, read("匯率"), day)
         except ERRORS:
             fx = Quote(day, "未核准", "D", None, "缺指定日匯率或證據不符")
-    return Market(day, batch, quotes, fx, events, coverage)
+    return Market(day, batch, quotes, fx, events, coverage, frozenset(original))

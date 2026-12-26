@@ -43,6 +43,8 @@ class Market:
     # 兩張表同時有該代號才表示已核對至 day。空元組代表無事件，缺鍵代表未知。
     actions: dict[str, tuple] = field(default_factory=dict)
     coverage: dict[str, str] = field(default_factory=dict)
+    # 僅供核對舊批次，不攜帶舊價格，估值永遠只讀 prices。
+    original_approved: frozenset[str] = frozenset()
 
 
 def total(values):
@@ -159,6 +161,10 @@ def action_issue(code, trace, entries, market):
         matches = [e for e in own if e.day == day and allowed and e.kind in allowed]
         if allowed and not matches:
             return "跨分割或除權，缺同日持股憑證，暫停相關估值"
+        if matches and any(
+            e.day == day and e.kind in ("買入", "賣出") and e.order < matches[0].order for e in own
+        ):
+            return "同日交易早於生效的公司行動憑證，股數與損益待核"
         if ratio and matches:
             x = matches[0]
             before, after = ratio
@@ -426,8 +432,13 @@ def value(opening, lots, entries, catalog, market, *, reserves=None):
                 sum(day >= d for day in recorded) < sum(day >= d for day in dates) for d in dates
             ):
                 pending[code] = dates
+                # 保留已記錄淨額與價格損益，只撤回無法證實的含息結果。
+                rows[code].update(原幣含息損益=None, 原幣損益狀態="不完整", 累計含息成本報酬率=None)
                 rows[code]["限制原因"].append("除息及入帳紀錄待核，股利僅列已記錄金額")
         fx = market.fx
+        summary = summarize(rows, state, market, reserves or {}, entries, blocked)
+        if pending:
+            summary.update(持股台幣含息損益=None, 台幣損益完整性="不完整")
         return dict(
             待核股利=pending,
             日期=market.day,
@@ -442,7 +453,7 @@ def value(opening, lots, entries, catalog, market, *, reserves=None):
             每美元新台幣=fx.approved(market.day) if fx else None,
             持股=rows,
             公司行動限制=blocked,
-            **summarize(rows, state, market, reserves or {}, entries, blocked),
+            **summary,
         )
 
 
@@ -461,6 +472,9 @@ def period(points, entries):
         nav = [p["台幣資產總額"] for p in points]
         blocked = [p["日期"] + " " + code for p in points for code in p.get("公司行動限制", {})]
         profit, rate, reason = performance(nav, flows, external, blocked)
+        if not blocked and points[-1].get("待核股利"):
+            profit = rate = None
+            reason = "除息後未見對應入帳，股利待核對"
         return dict(
             起日=dates[0],
             迄日=dates[-1],

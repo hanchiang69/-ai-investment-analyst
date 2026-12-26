@@ -12,7 +12,8 @@ from decimal import Decimal as D
 
 from .opening import Invalid, as_of, decimal_text, require
 
-MODEL = "0.5.0-4.1"
+LEGACY_MODEL = "0.5.0-4.1"
+MODEL = "0.5.0-4.2"
 SETTINGS = "1"
 ROUNDING = {
     "無條件捨去": ROUND_FLOOR,
@@ -99,12 +100,35 @@ def numeric(value, *, positive=False):
     return value
 
 
-def charge(part, category, fills, price):
+def source_ok(part, model):
+    name = part.get("來源")
+    if part.get("確認") is not True or not label(name):
+        return False
+    if model == LEGACY_MODEL:  # 僅重播封存設定
+        return name not in ("未知", "待確認")
+    return name.strip().casefold() not in {
+        "未知",
+        "待確認",
+        "未確認",
+        "未核實",
+        "未提供",
+        "不明",
+        "無",
+        "無來源",
+        "unknown",
+        "none",
+        "null",
+        "tbd",
+        "pending",
+        "未核對",
+        "待核對",
+        "-",
+    }
+
+
+def charge(part, category, fills, price, model):
     require(
-        part
-        and part.get("確認") is True
-        and label(part.get("來源"))
-        and part["來源"] not in ("未知", "待確認"),
+        part and source_ok(part, model),
         "缺來源或未確認",
     )
     rate, per, fixed, minimum = [decimal(part.get(k), k) for k in ("費率", "每股", "固定", "最低")]
@@ -158,13 +182,10 @@ def choose(config, product, day, side, nature, unit):
     return matches[0]
 
 
-def orders(config, code, exchange, currency, kind, qty):
+def orders(config, code, exchange, currency, kind, qty, model):
     product = config["商品"].get(code)
     require(
-        product
-        and product.get("確認") is True
-        and label(product.get("來源"))
-        and product["來源"] not in ("未知", "待確認"),
+        product and source_ok(product, model),
         "商品來源或確認不足",
     )
     require(
@@ -183,7 +204,7 @@ def orders(config, code, exchange, currency, kind, qty):
     return product, {"整數股" if qty == int(qty) else "小數股": qty}
 
 
-def _order(rule, fills, price, unit, issues):
+def _order(rule, fills, price, unit, issues, model):
     detail = dict(
         分類=rule["分類"],
         單位=unit,
@@ -205,13 +226,13 @@ def _order(rule, fills, price, unit, issues):
                 )
                 for name, item in zip(names, part):
                     try:
-                        known[name] = charge(item, key, fills, price)
+                        known[name] = charge(item, key, fills, price, model)
                     except Invalid as exc:
                         issues.append(unit + key + name + str(exc))
                         known[name] = None
                 detail[key] = complete(known.values())
             else:
-                detail[key] = charge(part, key, fills, price)
+                detail[key] = charge(part, key, fills, price, model)
                 if key == "手續費":
                     detail["收取"] = part["收取"]
                     detail["手續費率"] = part["費率"]
@@ -242,19 +263,21 @@ def quote(
     side="賣出",
     nature="一般",
     fills=None,
+    _model=MODEL,
 ):
     """指定價格的費用試算。每種交易單位各一張委託，可提供同價逐筆成交股數。"""
     with localcontext() as ctx:
         # 股數及單價各最多 100 位有效數，費率與折扣各至 12 位小數。
         # 金額先精確相乘，在各收費項指定的步驟才取位。
         ctx.prec = 420
+        require(_model in (MODEL, LEGACY_MODEL), "費用模型版本不符")
         require(as_of(day) and side in ("買入", "賣出") and label(nature), "交易條件不符")
         numeric(quantity, positive=True)
         numeric(price, positive=True)
         issues = []
         details = []
         result = dict(
-            模型=MODEL,
+            模型=_model,
             價格性質="假設價格",
             方向=side,
             性質=nature,
@@ -265,7 +288,9 @@ def quote(
             限制=issues,
         )
         try:
-            product, units = orders(validate(config), code, exchange, currency, kind, quantity)
+            product, units = orders(
+                validate(config), code, exchange, currency, kind, quantity, _model
+            )
             require(
                 fills is None or isinstance(fills, dict) and set(fills) == set(units),
                 "成交拆分單位不符",
@@ -283,7 +308,7 @@ def quote(
                     require(all(x % step == 0 for x in parts), "成交股數不符交易單位")
                 try:
                     rule = choose(config, product, day, side, nature, unit)
-                    details.append(_order(rule, parts, price, unit, issues))
+                    details.append(_order(rule, parts, price, unit, issues, _model))
                 except Invalid as exc:
                     issues.append(unit + str(exc))
                     details.append(dict(單位=unit, 股數=q))

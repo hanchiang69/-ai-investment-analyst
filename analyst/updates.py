@@ -4,6 +4,7 @@ import hashlib
 import re
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime
 from time import perf_counter
 
 from .model import Problem
@@ -144,12 +145,31 @@ def render(stats):
 class HistoryCheck:
     """完整更新流程在決定查詢起日之前，先排除無法核實的舊資料。"""
 
-    def __init__(self, directory):
+    def __init__(self, directory, now=None):
         self.directory = directory
+        self.now = now
         self.checked = {}
 
     def valid(self, kind, asset, source, day, row):
-        from .model import ADJUST
+        from .model import ADJUST, taiwan_session
+        from .sessions import session
+
+        try:
+            captured = datetime.fromisoformat(row["資料擷取時間"])
+            if captured.tzinfo is None or (self.now and captured > self.now):
+                return False
+            if kind == "日K":
+                times = taiwan_session(day) if asset.tw else session(day)
+                if not times or captured < times[1]:
+                    return False
+                if (
+                    not asset.tw
+                    and source == YAHOO
+                    and row.get("公司行動請求") != "div,splits,capitalGains"
+                ):
+                    return False
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
 
         name = row.get("原始檔")
         if not isinstance(name, str):

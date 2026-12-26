@@ -192,7 +192,13 @@ class Simulation:
                 self.session.request(
                     "GET",
                     "https://example.invalid/chart/" + self.symbol,
-                    params=dict(interval="1d", includePrePost=False, period1=start, period2=end),
+                    params=dict(
+                        interval="1d",
+                        includePrePost=False,
+                        period1=start,
+                        period2=end,
+                        events="div,splits,capitalGains",
+                    ),
                 )
                 return type("Frame", (), {"empty": False})()
 
