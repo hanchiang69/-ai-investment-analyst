@@ -1,6 +1,7 @@
 """單一指令實機驗收。離線讀取現有批次，只有 --fetch 會啟動行情程序。"""
 
 import argparse
+import hashlib
 import io
 import json
 import logging
@@ -17,14 +18,16 @@ from pathlib import Path
 
 from . import accept_replay as replay
 from . import accept_report as output
+from . import accept_trace as trace
 from .model import Problem
 from .verify import TARGET, check, verify
 
-VERSION = "0.5.0-dev.5"
+VERSION = "0.5.0-dev.6"
 PROJECT = Path(__file__).resolve().parents[1]
 HELP = """單一指令實機驗收（預設離線）
 python -m analyst.accept --data-dir data/v02-accept --date 2026-12-17
   --run 批次目錄名稱    指定舊批次，預設最新，絕不自動退回上一批
+  --baseline 驗收批號  比對同一行情批次的既有離線驗收，須指定 --run
   --fetch              明確連網執行一般增量行情，會更新行情庫，不能和 --run 並用
   --data-dir 目錄       既有行情目錄，預設 data
   --date 指定日         嚴格驗收目前只支援 2026-12-17
@@ -43,11 +46,14 @@ def options(args):
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--fetch", action="store_true")
     mode.add_argument("--run")
+    p.add_argument("--baseline")
     opts = p.parse_args(args)
     if date.fromisoformat(opts.date).isoformat() != opts.date or (
         opts.run is not None and not replay.RUN.fullmatch(opts.run)
     ):
         raise ValueError("日期或批次格式錯誤")
+    if opts.baseline is not None and (not opts.run or not replay.RUN.fullmatch(opts.baseline)):
+        raise ValueError("基準批號不符")
     return opts
 
 
@@ -190,10 +196,13 @@ class AcceptanceResult(unittest.TestResult):
     updates_passed = 0
     fees_passed = 0
     audit_passed = 0
+    trace_passed = 0
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        if test.id().startswith("tests.test_audit."):
+        if test.id().startswith("tests.test_trace."):
+            self.trace_passed += 1
+        elif test.id().startswith("tests.test_audit."):
             self.audit_passed += 1
         elif test.id().startswith("tests.test_fees."):
             self.fees_passed += 1
@@ -246,6 +255,7 @@ def test_worker():
         更新效率通過=result.updates_passed,
         費用模型通過=result.fees_passed,
         整合審查通過=result.audit_passed,
+        時間追蹤通過=result.trace_passed,
         失敗=failed,
         錯誤=errors,
         跳過=skipped,
@@ -359,6 +369,15 @@ def preflight(r):
         ):
             raise replay.Missing("缺少整合審查或既有回歸證據")
         r["測試"]["整合審查通過"] = audit
+        tracing = stats.get("時間追蹤通過")
+        if (
+            type(tracing) is not int
+            or tracing < 18
+            or stats["通過"] - tracing < 585
+            or original - native - efficiency - fees - audit - tracing < 192
+        ):
+            raise replay.Missing("缺少時間證據追蹤或既有回歸證據")
+        r["測試"]["時間追蹤通過"] = tracing
 
 
 def now():
@@ -508,8 +527,29 @@ def inspect(opts, r, temp):
     with step(r, "新舊授權隔離對照"):
         with closing(replay.read_db(temp / "market.sqlite3")) as db:
             r["授權對照"] = replay.authorization_delta(
-                db, report, rows, temp, replay.read_rows(folder, "公司行動")
+                db,
+                report,
+                rows,
+                temp,
+                replay.read_rows(folder, "公司行動"),
+                queries=trace.query_index(replay.journals(root, batch, report, hashes)),
             )
+        delta = r["授權對照"]
+        trace.review(delta)
+        if opts.baseline:
+            delta["證據追蹤"]["複核"] = "基準未核實，待人工複核"
+            path = PROJECT / "data" / "acceptance-reports" / opts.baseline / "驗收明細.json"
+            replay.regular(path)
+            check(path.stat().st_nlink == 1, "驗收基準非獨立檔案")
+            content = path.read_bytes()
+            hashes[path] = hashlib.sha256(content).hexdigest()
+            previous = json.loads(content)
+            before = trace.baseline(previous, r, report)
+            detail = delta["證據追蹤"]
+            detail.update(
+                基準批號=opts.baseline, 基準提交=previous["環境"]["Commit"], 基準SHA256=hashes[path]
+            )
+            trace.review(delta, before)
     with step(r, "估值用行情授權核對"):
         from .portfolio.quotes import load_market
         from .readiness import preflight
@@ -592,7 +632,12 @@ def execute(opts):
         stage = failure["步驟"] if failure else "報告建立"
         if stage == "嚴格行情與原始證據核對":
             r["結束碼"]["嚴格驗收"] = 1
+        if isinstance(error, trace.RawMismatch):
+            r["證據中止"] = dict(原因碼=trace.HASH, 原文SHA256=error.digest, 自動核准發布=False)
+            r["說明"].append("原文雜湊不符，已停止重播，影響範圍待人工複核。")
         safe_codes = (
+            "RAW_HASH_MISMATCH",
+            "基準",
             "CSV",
             "SQLite",
             "交易日",

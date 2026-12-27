@@ -12,7 +12,7 @@ from decimal import localcontext
 from functools import cache
 from statistics import mean, pvariance
 
-from . import indicators, recursive
+from . import accept_trace, indicators, recursive
 from .history import raw_object
 from .model import ASSETS
 from .quality import VERSION as QUALITY
@@ -135,7 +135,8 @@ def snapshot(root, batch, dest):
         regular(path)
         b = path.read_bytes()
         hashes[path] = hashlib.sha256(b).hexdigest()
-        check(hashes[path] + ".raw" == name, "原始檔雜湊異常")
+        if hashes[path] + ".raw" != name:
+            raise accept_trace.RawMismatch(name)
         (dest / "raw" / name).write_bytes(b)
     return report, hashes
 
@@ -397,7 +398,36 @@ def previous(db, source, report, rows, temp):
     return {"狀態": "同日同版輸入及結果一致", "批次": batch, "項目": len(old["技術指標"])}
 
 
-def authorization_delta(db, report, rows, root, exported):
+def journals(root, batch, report, hashes):
+    """只讀已保存、時間不晚於本批的市場查詢紀錄。禁止追蹤連結。"""
+    yield report
+    for key in runs(root):
+        if key >= batch:
+            break
+        path = root / "runs" / key / "品質報告.json"
+        if (
+            not path.is_file()
+            or path.resolve() != path
+            or path.is_symlink()
+            or path.stat().st_nlink != 1
+        ):
+            continue
+        try:
+            body = path.read_bytes()
+            hashes[path] = hashlib.sha256(body).hexdigest()
+            older = json.loads(body)
+            if (
+                older.get("資料類型") == "實際來源查詢"
+                and older.get("執行時間")
+                == datetime.strptime(key, RUN_FMT).replace(tzinfo=timezone.utc).isoformat()
+                and isinstance(older.get("查詢紀錄"), list)
+            ):
+                yield older
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+
+
+def authorization_delta(db, report, rows, root, exported, *, queries=None):
     """舊批次僅作離線平行對照。不得改寫既有決策、快照或衝突帳本。"""
     from copy import deepcopy
 
@@ -415,6 +445,10 @@ def authorization_delta(db, report, rows, root, exported):
         delta = fq.comparison(root, db, shadow, rows, values, replay=True)
     else:
         delta = report["授權對照"]
+        _, contexts, _ = recursive.prepare(
+            db, shadow, rows, root / "raw", replay=True, compare=True
+        )
+        values = report["技術指標"]
     # 僅輸出已驗證的標的、固定標籤與等級，不帶入來源的開放文字。
     summary = {}
     for s in shadow["標的"]:
@@ -444,6 +478,7 @@ def authorization_delta(db, report, rows, root, exported):
         for x in delta["差異"]
     )
     return dict(
+        證據追蹤=accept_trace.lineage(root, shadow, values, contexts, queries),
         缺請求轉限制=explained,
         其他差異=len(pairs) - explained,
         版本=fq.VERSION,

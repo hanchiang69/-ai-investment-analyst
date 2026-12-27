@@ -12,6 +12,7 @@ from .twelve import decode
 from .us import TD, YF, cents
 
 VERSION = "0.5.0-1"
+EVIDENCE_FAILURE = "行情原始檔、雜湊、數值或時段核對失敗"
 OPEN, HIGH, LOW, CLOSE, _ = FIELDS
 CATALOG = {a.code: a for a in ASSETS}
 
@@ -238,7 +239,7 @@ def build(root, db, report, s, bars, exported):
         try:
             safety = common(asset, s, d, rows.get(d), pair, read, split)
         except quotes.ERRORS:
-            safety = grade("D", "行情原始檔、雜湊、數值或時段核對失敗")
+            safety = grade("D", EVIDENCE_FAILURE)
         if not dates_ok:
             safety = grade("D", "交易日重複、缺漏或越界")
         if d == target:

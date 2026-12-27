@@ -65,6 +65,16 @@ def describe(d, stamp):
     )
 
 
+def metadata_issue(meta):
+    if any(meta.get(k) not in (None, False, "false") for k in ("prepost", "includePrePost")):
+        return "延長盤資料"
+    if meta.get("session") not in (None, "regular", "REGULAR"):
+        return "盤別不一致"
+    if any(k in meta and meta[k] is not True for k in ("is_final", "isFinal")):
+        return "供應商尚未完成日線"
+    return ""
+
+
 def regular_bar(d, captured, stamp=None, metadata=None):
     """日期標籤與發布分開。Yahoo 的日線時間戳須落在正規盤內。"""
     times = session(d)
@@ -74,12 +84,9 @@ def regular_bar(d, captured, stamp=None, metadata=None):
     if captured < end:
         return "正規盤尚未結束"
     meta = metadata or {}
-    if any(meta.get(k) not in (None, False, "false") for k in ("prepost", "includePrePost")):
-        return "延長盤資料"
-    if meta.get("session") not in (None, "regular", "REGULAR"):
-        return "盤別不一致"
-    if any(k in meta and meta[k] is not True for k in ("is_final", "isFinal")):
-        return "供應商尚未完成日線"
+    issue = metadata_issue(meta)
+    if issue:
+        return issue
     same_day = captured.astimezone(EAST).date().isoformat() == d
     if stamp is None and same_day:
         # Twelve Data 日線沒有可核實的同日最終發布時間，不能直接以收盤鐘點替代。

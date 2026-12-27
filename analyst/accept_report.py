@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from .accept_replay import SYMBOLS
+from .accept_trace import LABELS
 from .model import ADJUST, FIELDS, NET
 from .readiness import REQUIREMENTS
 from .verify import TARGET, check
@@ -173,9 +174,7 @@ def ledger(db, report):
     )
 
 
-def indicator(item):
-    # 僅在既有驗收器已逐項重算、核對公式與輸出後呼叫。
-    name = item["指標"]
+def purpose(name):
     check(
         re.fullmatch(
             r"MA\d+|RSI14|成交量MA\d+|相對成交量20|成交量變化率\d+|有效上漲波段|斐波那契回撤[0-9.]+%|止跌訊號|EMA(12|26)|MACD(快慢線差|訊號線|柱狀值)|布林通道20[上中下]軌",
@@ -183,6 +182,12 @@ def indicator(item):
         ),
         "指標不符",
     )
+    return name
+
+
+def indicator(item):
+    # 僅在既有驗收器已逐項重算、核對公式與輸出後呼叫。
+    name = purpose(item["指標"])
     use = choice(item["使用"], USES)
     value = item["結果"]
     check((value is None) == (use not in ("允許", "警告允許")), "使用限制與結果不符")
@@ -303,6 +308,10 @@ def summary(r):
             lines.append(
                 f"5A 整合審查　隔離測試通過 {t['整合審查通過']} 項（已含於總數，非私人實測）"
             )
+        if "時間追蹤通過" in t:
+            lines.append(
+                f"5A 時間證據與授權追蹤　隔離測試通過 {t['時間追蹤通過']} 項（已含於總數）"
+            )
         if "更新效率通過" in t:
             lines.append(
                 f"行情更新效率　模擬測試通過 {t['更新效率通過']} 項（已含於總數，非網路實測）"
@@ -321,6 +330,20 @@ def summary(r):
                 f"- {code}　指定日 OHLCV {item['五欄']}，共同檢查 {item['共同檢查']}，"
                 f"逐欄收盤估值 {item['收盤']}，全期缺正規盤請求證據 {item['缺請求日數']} 日"
             )
+        if "證據追蹤" in a:
+            trace = a["證據追蹤"]
+            lines.append(
+                "證據追蹤　原文依 SHA-256 去重，引用日按代號與交易日去重。原因可重疊，勿相加。"
+            )
+            for reason, counts in trace["統計"].items():
+                lines.append(
+                    f"- {LABELS[reason]}（{reason}）　原文 {counts['原文數']} 份，引用 {counts['引用日數']} 日，用途 {counts['用途數']} 項"
+                )
+            lines.append(f"其他共同或歷史證據異常涉及 {trace['其他證據異常用途數']} 項用途。")
+            if "基準對照" in trace:
+                counts = trace["基準對照"]["統計"]
+                lines.append("相對指定基準　" + "、".join(f"{k} {v}" for k, v in counts.items()))
+            lines.append("授權複核　" + trace["複核"] + "。不自動核准正式發布。")
     if "估值授權" in r:
         lines.append(
             f"估值用行情　當日原始收盤核准 {r['估值授權']['原始收盤核准']} 檔，央行匯率 C 級限制，未換算"
